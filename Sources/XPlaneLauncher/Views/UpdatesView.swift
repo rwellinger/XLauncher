@@ -35,21 +35,22 @@ struct UpdatesView: View {
         case luaScript = "Lua Scripts"
 
         var id: String { rawValue }
+
+        /// The add-on categories this filter shows — and checks.
+        var categories: Set<UpdateManager.AddonCategory> {
+            switch self {
+            case .all: return Set(UpdateManager.AddonCategory.allCases)
+            case .aircraft: return [.aircraft]
+            case .plugin: return [.plugin]
+            case .scenery: return [.scenery]
+            case .luaScript: return [.luaScript]
+            }
+        }
     }
 
     var filteredAddons: [UpdateManager.UpdatableAddon] {
-        switch selectedFilter {
-        case .all:
-            return updateManager.updatableAddons
-        case .aircraft:
-            return updateManager.updatableAddons.filter { $0.addonCategory == .aircraft }
-        case .plugin:
-            return updateManager.updatableAddons.filter { $0.addonCategory == .plugin }
-        case .scenery:
-            return updateManager.updatableAddons.filter { $0.addonCategory == .scenery }
-        case .luaScript:
-            return updateManager.updatableAddons.filter { $0.addonCategory == .luaScript }
-        }
+        let categories = selectedFilter.categories
+        return updateManager.updatableAddons.filter { categories.contains($0.addonCategory) }
     }
 
     var hasAvailableUpdates: Bool {
@@ -82,12 +83,16 @@ struct UpdatesView: View {
                 .frame(width: 140)
                 .labelsHidden()
 
+                // Checks only what the filter shows, so a large scenery
+                // collection does not have to come along with every check.
                 Button(action: {
-                    updateManager.scanUpdatableAddons()
-                    updateManager.checkAllAddonUpdates()
+                    updateManager.rescanAndCheck(categories: selectedFilter.categories)
                 }) {
                     Label("Check for Updates", systemImage: "arrow.clockwise")
                 }
+                .help(selectedFilter == .all
+                      ? "Rescan and check all add-ons"
+                      : "Rescan and check \(selectedFilter.rawValue.lowercased()) only")
                 .disabled(updateManager.isProcessing || updateManager.isScanning)
 
                 Button(action: {

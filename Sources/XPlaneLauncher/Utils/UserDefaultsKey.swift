@@ -48,6 +48,7 @@ enum UserDefaultsKey: String, CaseIterable, Sendable {
     case enableAddonUpdates = "EnableAddonUpdates"
     case autoCheckSkunkCraftsUpdates = "AutoCheckSkunkCraftsUpdates"
     case autoCheckXUpdaterUpdates = "AutoCheckXUpdaterUpdates"
+    case autoCheckDisabledAddonCategories = "AutoCheckDisabledAddonCategories"
     case autoCheckCSLUpdates = "AutoCheckCSLUpdates"
     case autoCheckNavdataUpdates = "AutoCheckNavdataUpdates"
 

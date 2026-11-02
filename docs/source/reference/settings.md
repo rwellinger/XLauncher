@@ -31,6 +31,7 @@ Configure which components automatically check for new versions and updates when
 - **Manage add-on updates**: Master switch for the whole add-on updater. When disabled, no scan of the Central Data Folder runs at all and the **Updates** tab disappears from the sidebar.
 - **SkunkCrafts add-ons**: When enabled, queries remote servers for updates to SkunkCrafts-managed add-ons on startup.
 - **X-Updater add-ons**: When enabled, queries remote servers for updates to X-Updater-managed add-ons on startup.
+- **Check automatically by category** (**Aircraft**, **Plugins**, **Scenery**, **Lua Scripts**): Narrows the startup check further. An add-on is checked on startup only when both its updater and its category are enabled. Turn off a large collection such as simHeaven scenery here and check it on demand from the **Updates** tab instead.
 - **X-CSL models**: When enabled, synchronizes the package index and checks for model updates from the X-CSL repository on startup (available when X-CSL support is enabled).
 - **Navigation data (Navigraph)**: When enabled, checks Navigraph for newly published AIRAC cycles on startup (available when Navigation Data support is enabled).
 

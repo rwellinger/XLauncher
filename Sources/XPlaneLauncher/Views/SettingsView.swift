@@ -158,6 +158,22 @@ struct SettingsView: View {
                                     .padding(.leading, 20)
                                     .disabled(!updateManager.enableAddonUpdates)
 
+                                Text("Check automatically by category. Turned-off categories are checked only via Check for Updates in the Updates tab.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 20)
+                                    .padding(.top, 4)
+
+                                ForEach(UpdatableAddonCategory.allCases) { category in
+                                    Toggle(category.pluralName, isOn: Binding(
+                                        get: { updateManager.isAutoCheckEnabled(for: category) },
+                                        set: { updateManager.setAutoCheck($0, for: category) }
+                                    ))
+                                    .font(.body)
+                                    .padding(.leading, 40)
+                                    .disabled(!updateManager.enableAddonUpdates)
+                                }
+
                                 Toggle("X-CSL models", isOn: $cslManager.automaticallyCheckCSLUpdates)
                                     .font(.body)
                                     .disabled(!pluginManager.enableCSLSupport)

@@ -215,6 +215,16 @@ enum UpdatableAddonCategory: String, Codable, Identifiable, CaseIterable, Sendab
     case luaScript = "Lua Script"
     var id: String { rawValue }
 
+    /// Plural label for lists and settings ("Plugins", not "Plugin").
+    var pluralName: String {
+        switch self {
+        case .aircraft: return "Aircraft"
+        case .plugin: return "Plugins"
+        case .scenery: return "Scenery"
+        case .luaScript: return "Lua Scripts"
+        }
+    }
+
     /// Where this category's source add-ons live inside the central data folder.
     var dataSubfolder: DataSubfolder {
         switch self {

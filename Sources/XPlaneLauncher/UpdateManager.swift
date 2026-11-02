@@ -64,6 +64,28 @@ class UpdateManager {
         }
     }
 
+    /// Categories left out of the automatic check that follows every scan.
+    /// Combined with the per-backend switches above: an add-on is checked
+    /// automatically only when both its backend and its category allow it.
+    /// Stored as the disabled set so a category added later defaults to on.
+    var autoCheckDisabledCategories: Set<UpdatableAddonCategory> {
+        didSet {
+            defaults.set(autoCheckDisabledCategories.map(\.rawValue).sorted(), forKey: .autoCheckDisabledAddonCategories)
+        }
+    }
+
+    func isAutoCheckEnabled(for category: UpdatableAddonCategory) -> Bool {
+        !autoCheckDisabledCategories.contains(category)
+    }
+
+    func setAutoCheck(_ enabled: Bool, for category: UpdatableAddonCategory) {
+        if enabled {
+            autoCheckDisabledCategories.remove(category)
+        } else {
+            autoCheckDisabledCategories.insert(category)
+        }
+    }
+
     var launcherDataFolder: URL? {
         didSet {
             guard launcherDataFolder != oldValue else { return }
@@ -114,6 +136,9 @@ class UpdateManager {
             self.automaticallyCheckXUpdaterUpdates = defaults.bool(forKey: .autoCheckXUpdaterUpdates)
         }
 
+        let disabledRaw = defaults.object(forKey: .autoCheckDisabledAddonCategories) as? [String] ?? []
+        self.autoCheckDisabledCategories = Set(disabledRaw.compactMap(UpdatableAddonCategory.init(rawValue:)))
+
         if defaults.object(forKey: .enableAddonUpdates) == nil {
             self.enableAddonUpdates = true
         } else {
@@ -128,10 +153,31 @@ class UpdateManager {
 
     // MARK: - Scanning
 
-    /// Rescans the central data folder off the main actor and checks for updates
-    /// once the list is in place. Safe to call repeatedly: an in-flight scan is
-    /// cancelled and replaced.
+    /// What runs once a scan has put the new list in place.
+    private enum ScanFollowUp {
+        /// The launch-time check, filtered by the automatic-check settings.
+        case automatic
+        /// A check the user asked for, limited to these categories and
+        /// independent of the automatic-check settings.
+        case manual(Set<UpdatableAddonCategory>)
+    }
+
+    /// Rescans the central data folder off the main actor and runs the
+    /// automatic check once the list is in place. Safe to call repeatedly: an
+    /// in-flight scan is cancelled and replaced.
     func scanUpdatableAddons() {
+        scan(then: .automatic)
+    }
+
+    /// The "Check for Updates" button: rescan, then check the given categories
+    /// regardless of the automatic-check settings. The check waits for the scan,
+    /// so it never runs against a list the scan is about to replace.
+    func rescanAndCheck(categories: Set<UpdatableAddonCategory>) {
+        guard enableAddonUpdates else { return }
+        scan(then: .manual(categories))
+    }
+
+    private func scan(then followUp: ScanFollowUp) {
         scanTask?.cancel()
 
         guard enableAddonUpdates, let dataFolder = launcherDataFolder else {
@@ -151,10 +197,44 @@ class UpdateManager {
 
             guard let self, !Task.isCancelled else { return }
 
-            self.updatableAddons = found
+            self.updatableAddons = Self.carryOverCheckResults(from: self.updatableAddons, into: found)
             self.isScanning = false
             self.scanTask = nil
-            self.checkAutoUpdates()
+
+            switch followUp {
+            case .automatic:
+                self.checkAutoUpdates()
+            case .manual(let categories):
+                self.checkForUpdates(in: self.updatableAddons.filter {
+                    categories.contains($0.addonCategory) && !$0.isChecking && !$0.isUpdating
+                })
+            }
+        }
+    }
+
+    /// A rescan builds fresh entries, which would wipe the results of earlier
+    /// checks — a manual check of one category would blank all the others.
+    /// Results are kept for an add-on whose config file is unchanged in place
+    /// and whose installed version is the same; anything else may be stale.
+    /// In-flight flags are not carried: they belong to the old entries.
+    nonisolated static func carryOverCheckResults(
+        from previous: [UpdatableAddon],
+        into scanned: [UpdatableAddon]
+    ) -> [UpdatableAddon] {
+        let byConfig = Dictionary(
+            previous.map { ($0.configFileURL.standardizedFileURL, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return scanned.map { addon in
+            guard let old = byConfig[addon.configFileURL.standardizedFileURL],
+                  old.currentVersion == addon.currentVersion,
+                  !old.isChecking, !old.isUpdating else { return addon }
+            var merged = addon
+            merged.latestVersion = old.latestVersion
+            merged.isUpdateAvailable = old.isUpdateAvailable
+            merged.needsRepair = old.needsRepair
+            merged.statusMessage = old.statusMessage
+            return merged
         }
     }
 
@@ -170,17 +250,13 @@ class UpdateManager {
 
         let due = updatableAddons.filter { addon in
             guard !addon.isChecking, !addon.isUpdating else { return false }
+            guard isAutoCheckEnabled(for: addon.addonCategory) else { return false }
             switch addon.updaterType {
             case .skunkcrafts: return automaticallyCheckSkunkCraftsUpdates
             case .xUpdater: return automaticallyCheckXUpdaterUpdates
             }
         }
         checkForUpdates(in: due)
-    }
-
-    func checkAllAddonUpdates() {
-        guard enableAddonUpdates else { return }
-        checkForUpdates(in: updatableAddons.filter { !$0.isChecking && !$0.isUpdating })
     }
 
     /// Runs the checks with a bounded number in flight, refilling as each one

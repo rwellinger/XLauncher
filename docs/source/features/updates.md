@@ -29,7 +29,7 @@ Navigate to the **Updates** tab:
 
 ### Features:
 - **Scan**: Automatically scans up to five directory levels deep inside `Aircraft`, `Plugins`, `Scenery`, and `LuaScripts`. The scan runs off the main thread, so it never blocks the interface, and reads each directory exactly once.
-- **Check for Updates**: Queries remote manifest servers for version comparisons.
+- **Check for Updates**: Rescans the data folder, then queries remote manifest servers for version comparisons. It checks only the add-ons the filter currently shows: pick **Scenery** to check just your scenery, **All** to check everything. Results of categories you did not check are kept. Manual checks ignore the automatic-check settings, so a category turned off for startup can still be checked here at any time.
 - **Update Individual Add-ons**: Click **Update** next to any add-on with an available update.
 - **Update All**: Downloads and applies all available updates in sequence.
 - **Live Console**: Click the **Console** button in the header bar to view real-time download logs, HTTP responses, and file operations.
