@@ -155,6 +155,47 @@ final class UpdaterConfigParserTests: XCTestCase {
         XCTAssertEqual(resolved.actualURL?.lastPathComponent, "fuselage.dds")
     }
 
+    private func record(_ content: String, in name: String, manifestPaths: [String] = []) throws -> String {
+        let url = tempDir.appendingPathComponent(name)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try content.write(to: url, atomically: true, encoding: .utf8)
+        try XUpdaterService.shared.recordInstalledRelease(in: tempDir, snapshotNum: 451, version: "2.1.3", manifestPaths: manifestPaths)
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    func testXUpdaterRecordsVersionInItsOriginalFormat() throws {
+        let content = "[General]\r\n; version = 1\r\nproduct_version = 020100\r\nsnapshot_num = 450\r\nuser_name = pilot\r\n"
+        XCTAssertEqual(
+            try record(content, in: "settings.ini"),
+            "[General]\r\n; version = 1\r\nproduct_version = 020103\r\nsnapshot_num = 451\r\nuser_name = pilot\r\n"
+        )
+
+        let config = XUpdaterService.shared.parseConfig(at: tempDir.appendingPathComponent("settings.ini"), defaultName: "X")
+        XCTAssertEqual(config?.version, "2.1.3")
+        XCTAssertEqual(config?.snapshotNum, 451)
+    }
+
+    func testXUpdaterRecordsVersionInJSON() throws {
+        _ = try record(#"{"name": "X", "version": "2.1.0", "snapshot": 450}"#, in: "x-updater.json")
+        let config = XUpdaterService.shared.parseConfig(at: tempDir.appendingPathComponent("x-updater.json"), defaultName: "D")
+        XCTAssertEqual(config?.name, "X")
+        XCTAssertEqual(config?.version, "2.1.3")
+        XCTAssertEqual(config?.snapshotNum, 451)
+    }
+
+    func testXUpdaterLeavesForeignAndShippedSettingsAlone() throws {
+        let foreign = "volume=3\nversion=7\n"
+        XCTAssertEqual(try record(foreign, in: "settings.ini"), foreign)
+        // Nothing usable was there, so the updater's own file is created.
+        XCTAssertEqual(
+            try String(contentsOf: tempDir.appendingPathComponent(".xupdater/settings.ini"), encoding: .utf8),
+            "version=2.1.3\nsnapshot_num=451\n"
+        )
+
+        let shipped = "version=1\nsnapshot_num=1\n"
+        XCTAssertEqual(try record(shipped, in: "x-updater.cfg", manifestPaths: ["X-Updater.cfg"]), shipped)
+    }
+
     // MARK: - CSL Index Parser Tests
 
     func testCSLIndexParser() {

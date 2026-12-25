@@ -104,7 +104,7 @@ final class XUpdaterService: Sendable {
 
     static let defaultXUpdaterHost = "https://update.x-plane.org"
 
-    private let nativeSubdirectories = ["", ".xupdater", ".x-updater", ".x_updater", "x-updater", "x_updater", "xupdater", "data"]
+    private let nativeSubdirectories = ["", ".xupdater", ".x-updater", ".x_updater", "x-updater", "x_updater", "xupdater"]
 
     private let xUpdaterConfigFiles = [
         "settings.ini", "settings.cfg",
@@ -610,17 +610,6 @@ final class XUpdaterService: Sendable {
             }
         }
 
-        // Check alt subfolder path (e.g., stem/stem/file)
-        let lastComponent = (itemPath as NSString).lastPathComponent
-        let stem = (lastComponent as NSString).deletingPathExtension
-        let parentPath = (itemPath as NSString).deletingLastPathComponent
-        let altSubPath = parentPath.isEmpty ? "\(stem)/\(lastComponent)" : "\(parentPath)/\(stem)/\(lastComponent)"
-        if let subURL = try? PathSecurity.validateSubpath(relativePath: altSubPath, within: folderURL) {
-            if fileManager.fileExists(atPath: subURL.path) {
-                return (true, subURL)
-            }
-        }
-
         return (false, nil)
     }
 
@@ -770,14 +759,15 @@ final class XUpdaterService: Sendable {
                 continue
             }
 
-            let (exists, actualURL) = resolveLocalFile(itemPath: item.path, in: addonFolder)
-
             if item.state == .delete {
-                if exists {
+                // Exactly this path: a PNG replaced by a DDS must not count as present.
+                if fileManager.fileExists(atPath: addonFolder.appendingPathComponent(item.path).path) {
                     filesToDelete.append(item)
                 }
                 continue
             }
+
+            let (exists, actualURL) = resolveLocalFile(itemPath: item.path, in: addonFolder)
 
             if !exists {
                 if item.size == 0 && item.path.contains("marker") { continue }
@@ -795,6 +785,7 @@ final class XUpdaterService: Sendable {
         let totalActions = filesToDelete.count + filesToDownload.count
         if totalActions == 0 {
             await logHandler("[X-Updater] All files match expected hashes. Addon is already intact.")
+            try recordInstalledRelease(in: addonFolder, snapshotNum: remoteSnapshotNum, version: remoteVersion, manifestPaths: files.map(\.path))
             await progressHandler("Up to date", 1.0)
             return
         }
@@ -811,23 +802,32 @@ final class XUpdaterService: Sendable {
                 continue
             }
             if fileManager.fileExists(atPath: destinationURL.path) {
-                try? fileManager.removeItem(at: destinationURL)
-                await logHandler("[X-Updater] Removed deprecated file \(item.path)")
+                do {
+                    try fileManager.removeItem(at: destinationURL)
+                    await logHandler("[X-Updater] Removed deprecated file \(item.path)")
+                } catch {
+                    await logHandler("[X-Updater] Could not remove deprecated file \(item.path): \(error.localizedDescription)")
+                }
             }
         }
 
+        var failedPaths: [String] = []
         for item in filesToDownload {
             currentAction += 1
             let progress = Double(currentAction) / Double(totalActions)
             await progressHandler("Downloading (\(currentAction)/\(totalActions)): \(item.path)", progress)
 
             guard let downloadURLString = item.url ?? activeConfig.remoteURL,
-                  let downloadURL = URL(string: downloadURLString) else { continue }
+                  let downloadURL = URL(string: downloadURLString) else {
+                failedPaths.append(item.path)
+                continue
+            }
 
             await logHandler("[X-Updater] Fetching \(downloadURL.absoluteString)...")
             let (fileData, response) = try await session.data(from: downloadURL)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 await logHandler("[X-Updater] Failed download for \(item.path) (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0))")
+                failedPaths.append(item.path)
                 continue
             }
 
@@ -846,53 +846,116 @@ final class XUpdaterService: Sendable {
             await logHandler("[X-Updater] Repaired/Updated \(item.path) (\(finalData.count) bytes)")
         }
 
-        // Update snapshot_num in local settings.ini if available
-        if let newSnapshot = remoteSnapshotNum {
-            updateLocalSettings(in: addonFolder, newSnapshotNum: newSnapshot, newVersion: remoteVersion)
+        // Keep the old version number, so the update stays on offer.
+        if let first = failedPaths.first {
+            throw AppError.custom("\(failedPaths.count) of \(filesToDownload.count) files could not be downloaded, e.g. \(first). Try again later.")
         }
 
+        try recordInstalledRelease(in: addonFolder, snapshotNum: remoteSnapshotNum, version: remoteVersion, manifestPaths: files.map(\.path))
         await logHandler("[X-Updater] Update / Repair completed successfully.")
         await progressHandler("Up to date", 1.0)
     }
 
-    private func updateLocalSettings(in addonFolder: URL, newSnapshotNum: Int, newVersion: String?) {
-        let candidatePaths = [
-            addonFolder.appendingPathComponent(".xupdater/settings.ini"),
-            addonFolder.appendingPathComponent("x-updater/settings.ini"),
-            addonFolder.appendingPathComponent("settings.ini")
-        ]
+    // MARK: - Recording the Installed Release
 
-        for settingsURL in candidatePaths {
-            guard fileManager.fileExists(atPath: settingsURL.path),
-                  let content = try? String(contentsOf: settingsURL, encoding: .utf8) else { continue }
+    private static let snapshotKeys: Set<String> = ["snapshot_num", "snapshot"]
+    private static let versionKeys: Set<String> = ["version", "product_version", "build"]
 
-            var lines = content.components(separatedBy: .newlines)
-            var foundSnapshot = false
-            var foundUpdatedAt = false
-            let nowTimestamp = Int(Date().timeIntervalSince1970)
+    /// Writes snapshot and version to where `parseConfig` reads them. Without
+    /// the version an add-on that stores one is offered the same update forever.
+    ///
+    /// Files listed in the manifest belong to the add-on and are left alone, and
+    /// so is a plain settings.ini that is not an updater config.
+    func recordInstalledRelease(in addonFolder: URL, snapshotNum: Int?, version: String?, manifestPaths: [String]) throws {
+        guard snapshotNum != nil || version != nil else { return }
+        let shipped = Set(manifestPaths.map { $0.replacingOccurrences(of: "\\", with: "/").lowercased() })
 
-            for (idx, line) in lines.enumerated() {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("snapshot_num=") {
-                    lines[idx] = "snapshot_num=\(newSnapshotNum)"
-                    foundSnapshot = true
-                } else if trimmed.hasPrefix("updated_at=") {
-                    lines[idx] = "updated_at=\(nowTimestamp)"
-                    foundUpdatedAt = true
-                }
+        var recorded = false
+        for folder in ["", ".xupdater", "x-updater"] {
+            for name in xUpdaterConfigFiles where !["productid", "productId", "xupdignore", "description.txt"].contains(name) {
+                let relativePath = folder.isEmpty ? name : "\(folder)/\(name)"
+                guard !shipped.contains(relativePath.lowercased()) else { continue }
+                let url = addonFolder.appendingPathComponent(relativePath)
+                guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
+
+                let isNamedAfterUpdater = relativePath.lowercased().contains("updater")
+                let updated = name.hasSuffix(".json")
+                    ? updatedJSON(content, snapshotNum: snapshotNum, version: version)
+                    : updatedINI(content, isUpdaterConfig: isNamedAfterUpdater, snapshotNum: snapshotNum, version: version)
+                guard let updated else { continue }
+                try updated.write(to: url, atomically: true, encoding: .utf8)
+                recorded = true
             }
-
-            if !foundSnapshot {
-                lines.append("snapshot_num=\(newSnapshotNum)")
-            }
-            if !foundUpdatedAt {
-                lines.append("updated_at=\(nowTimestamp)")
-            }
-
-            let updatedContent = lines.joined(separator: "\n")
-            try? updatedContent.write(to: settingsURL, atomically: true, encoding: .utf8)
-            break
         }
+        guard !recorded else { return }
+
+        let folder = addonFolder.appendingPathComponent(".xupdater")
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        var lines: [String] = []
+        if let version { lines.append("version=\(version)") }
+        if let snapshotNum { lines.append("snapshot_num=\(snapshotNum)") }
+        try (lines.joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent("settings.ini"), atomically: true, encoding: .utf8)
+    }
+
+    private func updatedINI(_ content: String, isUpdaterConfig: Bool, snapshotNum: Int?, version: String?) -> String? {
+        let lineEnding = content.contains("\r\n") ? "\r\n" : "\n"
+        var lines = content.components(separatedBy: lineEnding)
+
+        func key(of line: String) -> String? {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.hasPrefix(";"), !trimmed.hasPrefix("#"), let equals = trimmed.firstIndex(of: "=") else { return nil }
+            return trimmed[..<equals].trimmingCharacters(in: .whitespaces).lowercased()
+        }
+
+        let keys = Set(lines.compactMap(key))
+        guard isUpdaterConfig || !keys.isDisjoint(with: ["snapshot_num", "productid", "product_id", "user_name", "license_key"]) else { return nil }
+
+        for index in lines.indices {
+            guard let key = key(of: lines[index]), let equals = lines[index].firstIndex(of: "=") else { continue }
+            let prefix = lines[index][...equals]
+            let value = lines[index][lines[index].index(after: equals)...]
+            let padding = value.prefix(while: \.isWhitespace)
+
+            if Self.snapshotKeys.contains(key), let snapshotNum {
+                lines[index] = "\(prefix)\(padding)\(snapshotNum)"
+            } else if Self.versionKeys.contains(key), let version {
+                lines[index] = "\(prefix)\(padding)\(encodeVersion(version, like: String(value)))"
+            } else if key == "updated_at" {
+                lines[index] = "\(prefix)\(padding)\(Int(Date().timeIntervalSince1970))"
+            }
+        }
+
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        if let snapshotNum, keys.isDisjoint(with: Self.snapshotKeys) { lines.append("snapshot_num=\(snapshotNum)") }
+        if let version, keys.isDisjoint(with: Self.versionKeys) { lines.append("version=\(version)") }
+        return lines.joined(separator: lineEnding) + lineEnding
+    }
+
+    private func updatedJSON(_ content: String, snapshotNum: Int?, version: String?) -> String? {
+        guard var json = (try? JSONSerialization.jsonObject(with: Data(content.utf8))) as? [String: Any] else { return nil }
+
+        if let snapshotNum {
+            let present = ["snapshot_num", "snapshot", "number"].filter { json[$0] != nil }
+            for key in present.isEmpty ? ["snapshot_num"] : present { json[key] = snapshotNum }
+        }
+        if let version {
+            let key = json["version"] == nil && json["shortDesc"] != nil ? "shortDesc" : "version"
+            json[key] = encodeVersion(version, like: json[key] as? String ?? "")
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Some configs store "2.1.0" as "020100", see `formatVersionString`.
+    private func encodeVersion(_ version: String, like existing: String) -> String {
+        let old = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = version.split(separator: ".").map { Int($0) }
+        guard old.count == 6, old.allSatisfy(\.isNumber),
+              (1...3).contains(parts.count), parts.allSatisfy({ $0.map { (0...99).contains($0) } ?? false }) else { return version }
+        return (0..<3).map { index in
+            let digits = String(index < parts.count ? parts[index]! : 0)
+            return digits.count == 1 ? "0" + digits : digits
+        }.joined()
     }
 }
 
