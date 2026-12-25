@@ -138,6 +138,9 @@ class PluginManager {
 
     var plugins: [Plugin] = []
     var scenery: [Scenery] = []
+    /// False after a failed scan: `scenery` then does not reflect what is on disk
+    /// and must be written neither to scenery_packs.ini nor into a profile.
+    private var isSceneryListReliable = true
     var aircraft: [Aircraft] = []
     var luaScripts: [LuaScript] = []
 
@@ -586,8 +589,10 @@ class PluginManager {
                 managedSceneryFolder: sceneryDataFolder,
                 iniURL: iniURL
             )
+            isSceneryListReliable = true
             ConsoleLogger.shared.log("Scanned \(self.scenery.count) scenery packs (\(self.scenery.filter { $0.isEnabled }.count) enabled)", category: .scenery)
         } catch {
+            isSceneryListReliable = false
             self.lastErrorMessage = "Error scanning Custom Scenery: \(error.localizedDescription)"
             ConsoleLogger.shared.log("Error scanning Custom Scenery: \(error.localizedDescription)", category: .scenery, level: .error)
         }
@@ -595,15 +600,42 @@ class PluginManager {
 
     func saveSceneryOrder() {
         guard let xPlanePath = xPlanePath else { return }
+        guard ensureSceneryListReliable(for: "scenery_packs.ini was not changed") else { return }
         let customSceneryURL = pathService.customSceneryFolder(for: xPlanePath)
         let iniURL = pathService.sceneryPacksIniURL(for: xPlanePath)
 
         do {
-            try sceneryService.saveSceneryOrder(scenery: scenery, customSceneryFolder: customSceneryURL, iniURL: iniURL)
+            let change = try sceneryService.saveSceneryOrder(
+                scenery: scenery,
+                customSceneryFolder: customSceneryURL,
+                iniURL: iniURL,
+                backupFolder: launcherDataFolder.map { pathService.sceneryBackupFolder(in: $0) }
+            )
+            if let change {
+                logSceneryOrderChange(change)
+            }
             ConsoleLogger.shared.log("Saved scenery_packs.ini order with \(scenery.count) packs", category: .scenery)
         } catch {
             self.lastErrorMessage = "Failed to save scenery_packs.ini: \(error.localizedDescription)"
             ConsoleLogger.shared.log("Failed to save scenery_packs.ini: \(error.localizedDescription)", category: .scenery, level: .error)
+        }
+    }
+
+    private func ensureSceneryListReliable(for consequence: String) -> Bool {
+        guard !isSceneryListReliable else { return true }
+        let message = "The scenery list could not be read, so \(consequence). Check scenery_packs.ini and restart the launcher."
+        self.lastErrorMessage = message
+        ConsoleLogger.shared.log(message, category: .scenery, level: .error)
+        return false
+    }
+
+    private func logSceneryOrderChange(_ change: SceneryService.OrderChange) {
+        let log = ConsoleLogger.shared
+        log.log("scenery_packs.ini order changed (backup: \(change.backupURL?.path ?? "none"))", category: .scenery)
+        log.log("  - Before: \(change.previous.joined(separator: " | "))", category: .scenery)
+        log.log("  - After: \(change.current.joined(separator: " | "))", category: .scenery)
+        if let backupError = change.backupError {
+            log.log("Could not back up scenery_packs.ini: \(backupError)", category: .scenery, level: .error)
         }
     }
 
@@ -769,16 +801,18 @@ class PluginManager {
     }
 
     func moveSceneryToGroup(items: [Scenery], group: SceneryGroup) {
-        guard !items.isEmpty else { return }
         let currentMembers = scenery.filter { group.childFolderNames.contains($0.folderName) }
         let itemFolders = Set(items.map { $0.folderName })
+        // Callers collect a multi-selection from a Set, so its order is random.
+        let items = scenery.filter { itemFolders.contains($0.folderName) }
+        guard !items.isEmpty else { return }
 
         for (idx, _) in sceneryGroups.enumerated() {
             sceneryGroups[idx].childFolderNames.removeAll(where: { itemFolders.contains($0) })
         }
 
         if let index = sceneryGroups.firstIndex(where: { $0.id == group.id }) {
-            sceneryGroups[index].childFolderNames.append(contentsOf: itemFolders)
+            sceneryGroups[index].childFolderNames.append(contentsOf: items.map { $0.folderName })
 
             var newScenery = scenery
             newScenery.removeAll(where: { itemFolders.contains($0.folderName) })
@@ -834,18 +868,18 @@ class PluginManager {
     }
 
     func moveScenery(items: [Scenery], relativeTo target: Scenery) {
-        guard !items.isEmpty else { return }
-        let validItems = items.filter { $0.id != target.id }
+        let itemFolders = Set(items.filter { $0.id != target.id }.map { $0.folderName })
+        // Callers collect a multi-selection from a Set, so its order is random.
+        let validItems = scenery.filter { itemFolders.contains($0.folderName) }
         guard !validItems.isEmpty else { return }
 
-        let itemFolders = Set(validItems.map { $0.folderName })
         for (idx, _) in sceneryGroups.enumerated() {
             sceneryGroups[idx].childFolderNames.removeAll(where: { itemFolders.contains($0) })
         }
 
         if let targetGroup = sceneryGroups.first(where: { $0.childFolderNames.contains(target.folderName) }),
            let idx = sceneryGroups.firstIndex(where: { $0.id == targetGroup.id }) {
-            sceneryGroups[idx].childFolderNames.append(contentsOf: itemFolders)
+            sceneryGroups[idx].childFolderNames.append(contentsOf: validItems.map { $0.folderName })
         }
 
         var newScenery = scenery
@@ -893,6 +927,7 @@ class PluginManager {
     // MARK: - Profiles
 
     func saveProfile(name: String) {
+        guard ensureSceneryListReliable(for: "the profile was not saved") else { return }
         let enabledPlugins = plugins.filter { $0.isEnabled }.map { $0.folderName }
         let enabledScenery = scenery.filter { $0.isEnabled }.map { $0.folderName }
         let enabledAircraft = aircraft.filter { $0.isEnabled }.map { $0.folderName }
@@ -914,6 +949,7 @@ class PluginManager {
     }
 
     func updateProfile(_ profile: PluginProfile) {
+        guard ensureSceneryListReliable(for: "the profile was not updated") else { return }
         let enabledPlugins = plugins.filter { $0.isEnabled }.map { $0.folderName }
         let enabledScenery = scenery.filter { $0.isEnabled }.map { $0.folderName }
         let enabledAircraft = aircraft.filter { $0.isEnabled }.map { $0.folderName }

@@ -45,6 +45,11 @@ final class PathService: Sendable {
         launcherDataFolder.appendingPathComponent(subfolder.rawValue)
     }
 
+    /// Previous versions of `scenery_packs.ini`, kept whenever its order changes.
+    func sceneryBackupFolder(in launcherDataFolder: URL) -> URL {
+        launcherDataFolder.appendingPathComponent("SceneryBackups")
+    }
+
     func ensureDirectories(for launcherDataFolder: URL) {
         for subfolder in DataSubfolder.allCases {
             let path = dataFolder(subfolder, in: launcherDataFolder)

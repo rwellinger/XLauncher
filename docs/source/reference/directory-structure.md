@@ -18,7 +18,8 @@ XPlaneLauncher/
 ├── Aircraft/       # Source aircraft add-ons
 ├── Plugins/        # Source plugin add-ons
 ├── Scenery/        # Source custom scenery packages
-└── LuaScripts/     # Source FlyWithLua scripts and bundles
+├── LuaScripts/     # Source FlyWithLua scripts and bundles
+└── SceneryBackups/ # Previous versions of scenery_packs.ini
 ```
 
 Aircraft may additionally be sorted into grouping folders one level deep. A folder holding

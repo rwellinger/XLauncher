@@ -52,6 +52,31 @@ final class SceneryService: Sendable {
         return isSymlink(at: url)
     }
 
+    // MARK: - Reading scenery_packs.ini
+
+    /// The raw content of scenery_packs.ini, or `nil` when there is no such file.
+    /// An existing file that cannot be read throws: treating it as empty would
+    /// discard the user's whole load order on the next save.
+    private func readIni(at url: URL) throws -> String? {
+        guard entryExists(at: url) else { return nil }
+        do {
+            return try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            throw AppError.custom("\(url.lastPathComponent) exists but cannot be read (\(error.localizedDescription))")
+        }
+    }
+
+    private func parseEntries(_ content: String) -> [(line: String, folderName: String, enabled: Bool)] {
+        content.components(separatedBy: .newlines).compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.starts(with: "SCENERY_PACK") else { return nil }
+            let isEnabled = trimmed.starts(with: "SCENERY_PACK ")
+            let prefix = isEnabled ? "SCENERY_PACK " : "SCENERY_PACK_DISABLED "
+            guard let last = trimmed.dropFirst(prefix.count).split(separator: "/").last else { return nil }
+            return (line: trimmed, folderName: String(last), enabled: isEnabled)
+        }
+    }
+
     func scanScenery(
         customSceneryFolder: URL,
         managedSceneryFolder: URL?,
@@ -72,23 +97,9 @@ final class SceneryService: Sendable {
         var iniItems: [(line: String, folderName: String, enabled: Bool)] = []
         var foundFolderNames: Set<String> = []
 
-        if let iniPath = iniURL,
-           let content = try? String(contentsOf: iniPath, encoding: .utf8) {
-            let lines = content.components(separatedBy: .newlines)
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.starts(with: "SCENERY_PACK") {
-                    let isEnabled = trimmed.starts(with: "SCENERY_PACK ")
-                    let prefix = isEnabled ? "SCENERY_PACK " : "SCENERY_PACK_DISABLED "
-                    let pathPart = String(trimmed.dropFirst(prefix.count))
-                    let components = pathPart.split(separator: "/")
-                    if let last = components.last {
-                        let folderName = String(last)
-                        iniItems.append((line: trimmed, folderName: folderName, enabled: isEnabled))
-                        foundFolderNames.insert(folderName)
-                    }
-                }
-            }
+        if let iniPath = iniURL, let content = try readIni(at: iniPath) {
+            iniItems = parseEntries(content)
+            foundFolderNames = Set(iniItems.map(\.folderName))
         }
 
         // 2. Scan "Custom Scenery" for items NOT in INI
@@ -135,7 +146,25 @@ final class SceneryService: Sendable {
         return finalScenery
     }
 
-    func saveSceneryOrder(scenery: [Scenery], customSceneryFolder: URL, iniURL: URL) throws {
+    /// What a save did to the load order that was on disk before it.
+    struct OrderChange: Sendable {
+        let previous: [String]
+        let current: [String]
+        /// Set when the previous file was copied to the backup folder.
+        let backupURL: URL?
+        /// Set when that copy failed; the save itself still went through.
+        let backupError: String?
+    }
+
+    /// Writes the load order. Returns `nil` when the sequence of entries on disk
+    /// stays the same, e.g. when a pack was merely enabled or disabled.
+    @discardableResult
+    func saveSceneryOrder(
+        scenery: [Scenery],
+        customSceneryFolder: URL,
+        iniURL: URL,
+        backupFolder: URL? = nil
+    ) throws -> OrderChange? {
         var content = "I\n1000 Version\nSCENERY\n\n"
 
         for item in scenery {
@@ -163,7 +192,55 @@ final class SceneryService: Sendable {
             throw AppError.pathNotFound(iniURL.path)
         }
 
+        let previousContent = try readIni(at: iniURL)
+        let previous = previousContent.map { parseEntries($0).map(\.folderName) } ?? []
+        let current = parseEntries(content).map(\.folderName)
+        let orderChanged = previousContent != nil && previous != current
+
+        // Only changes of the sequence are backed up. Applying a profile saves once
+        // per toggled pack and would otherwise push every useful backup out.
+        var backupURL: URL?
+        var backupError: String?
+        if orderChanged, let backupFolder {
+            do {
+                backupURL = try backUpIni(at: iniURL, to: backupFolder)
+            } catch {
+                backupError = error.localizedDescription
+            }
+        }
+
         try content.write(to: iniURL, atomically: true, encoding: .utf8)
+
+        guard orderChanged else { return nil }
+        return OrderChange(previous: previous, current: current, backupURL: backupURL, backupError: backupError)
+    }
+
+    // MARK: - Backups
+
+    static let maxIniBackups = 20
+    private static let backupPrefix = "scenery_packs-"
+
+    private func backUpIni(at iniURL: URL, to folder: URL) throws -> URL {
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let stamp = Self.backupPrefix + formatter.string(from: Date())
+        var target = folder.appendingPathComponent(stamp + ".ini")
+        if entryExists(at: target) {
+            target = folder.appendingPathComponent("\(stamp)-\(UUID().uuidString).ini")
+        }
+        try fileManager.copyItem(at: iniURL, to: target)
+
+        // The timestamp makes the name order the chronological order.
+        let backups = try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(Self.backupPrefix) && $0.pathExtension == "ini" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for old in backups.dropLast(Self.maxIniBackups) {
+            try? fileManager.removeItem(at: old)
+        }
+        return target
     }
 
     func linkScenery(folderName: String, managedSceneryFolder: URL, customSceneryFolder: URL) throws {
