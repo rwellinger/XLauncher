@@ -19,6 +19,8 @@ Place scripts and script folders into the `LuaScripts` subfolder of your Central
 
 X-Plane Launcher supports both single `.lua` files and script directories.
 
+Larger add-ons mirror FlyWithLua and ship a `Scripts` and a `Modules` folder. Their contents are linked into the FlyWithLua folders of the same name. Of the files next to those two folders, only `.lua` scripts are linked.
+
 ---
 
 ## Managing Scripts

@@ -75,6 +75,10 @@ final class PathService: Sendable {
         customSceneryFolder(for: xPlanePath).appendingPathComponent("scenery_packs.ini")
     }
 
+    func flyWithLuaModulesFolder(for xPlanePath: URL) -> URL {
+        flyWithLuaScriptsFolder(for: xPlanePath).deletingLastPathComponent().appendingPathComponent("Modules")
+    }
+
     func flyWithLuaScriptsFolder(for xPlanePath: URL) -> URL {
         xPlanePath.appendingPathComponent("Resources").appendingPathComponent("plugins").appendingPathComponent("FlyWithLua").appendingPathComponent("Scripts")
     }

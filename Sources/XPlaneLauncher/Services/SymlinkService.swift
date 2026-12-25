@@ -134,26 +134,15 @@ final class SymlinkService: Sendable {
     }
 
     /// Lua bundles are linked child by child, so the children are the repair sources.
-    func luaScriptLinkSources(in dataFolder: URL) -> [String: URL] {
-        guard let contents = try? fileManager.contentsOfDirectory(at: dataFolder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
-            return [:]
+    func luaLinkSources(in dataFolder: URL) -> (scripts: [String: URL], modules: [String: URL]) {
+        var scripts: [String: URL] = [:]
+        var modules: [String: URL] = [:]
+        for item in visibleContents(of: dataFolder) {
+            let content = luaContent(of: item)
+            for script in content.scripts { scripts[script.lastPathComponent] = script }
+            for module in content.modules { modules[module.lastPathComponent] = module }
         }
-
-        var sources: [String: URL] = [:]
-        for item in contents {
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: item.path, isDirectory: &isDir) else { continue }
-
-            if isDir.boolValue {
-                let children = (try? fileManager.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-                for child in children {
-                    sources[child.lastPathComponent] = child
-                }
-            } else {
-                sources[item.lastPathComponent] = item
-            }
-        }
-        return sources
+        return (scripts, modules)
     }
 
     /// Repoints links that no longer resolve at a source of the same name, which is
@@ -316,72 +305,76 @@ final class SymlinkService: Sendable {
 
     // MARK: - FlyWithLua Scripts
 
-    func scanLuaScripts(dataFolder: URL, targetFolder: URL?) throws -> [LuaScript] {
-        var isDir: ObjCBool = false
-        guard fileManager.fileExists(atPath: dataFolder.path, isDirectory: &isDir), isDir.boolValue else {
-            return []
+    /// What an add-on puts into FlyWithLua's `Scripts` and `Modules` folders.
+    ///
+    /// Most add-ons are a single script or a folder of files for `Scripts`.
+    /// Larger ones mirror FlyWithLua and ship both folders; of what lies next to
+    /// those only loose scripts are linked, the rest is documentation.
+    private func luaContent(of item: URL) -> (scripts: [URL], modules: [URL]) {
+        guard isDirectory(at: item) else { return ([item], []) }
+        let children = visibleContents(of: item)
+
+        func subfolder(_ name: String) -> URL? {
+            children.first { $0.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame && isDirectory(at: $0) }
         }
+        let scriptsFolder = subfolder("Scripts")
+        let modulesFolder = subfolder("Modules")
+        guard scriptsFolder != nil || modulesFolder != nil else { return (children, []) }
 
-        let contents = try fileManager.contentsOfDirectory(at: dataFolder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-        var list: [LuaScript] = []
-
-        for item in contents {
-            var folderCheck: ObjCBool = false
-            if fileManager.fileExists(atPath: item.path, isDirectory: &folderCheck) {
-                let folderName = item.lastPathComponent
-                let isDirBool = folderCheck.boolValue
-
-                var isEnabled = false
-                if let targetFolder = targetFolder {
-                    if isDirBool {
-                        if let childContents = try? fileManager.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]),
-                           let firstChild = childContents.first {
-                            let childLink = targetFolder.appendingPathComponent(firstChild.lastPathComponent)
-                            isEnabled = fileManager.fileExists(atPath: childLink.path)
-                        }
-                    } else {
-                        let targetLink = targetFolder.appendingPathComponent(folderName)
-                        isEnabled = fileManager.fileExists(atPath: targetLink.path)
-                    }
-                }
-
-                list.append(LuaScript(name: folderName, isEnabled: isEnabled, folderName: folderName, isDirectory: isDirBool))
-            }
-        }
-
-        return list.sorted { $0.name < $1.name }
+        let looseScripts = children.filter { $0.pathExtension.lowercased() == "lua" }
+        return (
+            (scriptsFolder.map(visibleContents) ?? []) + looseScripts,
+            modulesFolder.map(visibleContents) ?? []
+        )
     }
 
-    func setLuaScriptEnabled(item: LuaScript, enabled: Bool, dataFolder: URL, targetFolder: URL) throws {
+    private func visibleContents(of folder: URL) -> [URL] {
+        ((try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    func scanLuaScripts(dataFolder: URL, targetFolder: URL?, modulesFolder: URL?) throws -> [LuaScript] {
+        guard isDirectory(at: dataFolder) else { return [] }
+
+        let contents = try fileManager.contentsOfDirectory(at: dataFolder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        return contents.filter { fileManager.fileExists(atPath: $0.path) }.map { item in
+            let content = luaContent(of: item)
+            let firstLink = content.scripts.first.flatMap { targetFolder?.appendingPathComponent($0.lastPathComponent) }
+                ?? content.modules.first.flatMap { modulesFolder?.appendingPathComponent($0.lastPathComponent) }
+            return LuaScript(
+                name: item.lastPathComponent,
+                isEnabled: firstLink.map { fileManager.fileExists(atPath: $0.path) } ?? false,
+                folderName: item.lastPathComponent,
+                isDirectory: isDirectory(at: item)
+            )
+        }.sorted { $0.name < $1.name }
+    }
+
+    func setLuaScriptEnabled(item: LuaScript, enabled: Bool, dataFolder: URL, targetFolder: URL, modulesFolder: URL) throws {
         let cleanName = try PathSecurity.sanitizePathComponent(item.folderName)
         let itemSourceURL = try PathSecurity.validateSubpath(relativePath: cleanName, within: dataFolder)
+        let content = luaContent(of: itemSourceURL)
 
-        if enabled {
-            try? fileManager.createDirectory(at: targetFolder, withIntermediateDirectories: true)
-            if item.isDirectory {
-                let children = try fileManager.contentsOfDirectory(at: itemSourceURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                for child in children {
-                    let childCleanName = try PathSecurity.sanitizePathComponent(child.lastPathComponent)
-                    let linkURL = try PathSecurity.validateSubpath(relativePath: childCleanName, within: targetFolder)
-                    try createOrReplaceLink(at: linkURL, to: child)
-                }
-            } else {
-                let linkURL = try PathSecurity.validateSubpath(relativePath: cleanName, within: targetFolder)
-                try createOrReplaceLink(at: linkURL, to: itemSourceURL)
+        for (sources, folder) in [(content.scripts, targetFolder), (content.modules, modulesFolder)] where !sources.isEmpty {
+            if enabled {
+                try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
             }
-        } else {
-            if item.isDirectory {
-                if let children = try? fileManager.contentsOfDirectory(at: itemSourceURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                    for child in children {
-                        if let childCleanName = try? PathSecurity.sanitizePathComponent(child.lastPathComponent),
-                           let linkURL = try? PathSecurity.validateSubpath(relativePath: childCleanName, within: targetFolder) {
-                            try removeLink(at: linkURL)
-                        }
-                    }
+            for source in sources {
+                let childName = try PathSecurity.sanitizePathComponent(source.lastPathComponent)
+                let linkURL = try PathSecurity.validateSubpath(relativePath: childName, within: folder)
+                if enabled {
+                    try createOrReplaceLink(at: linkURL, to: source)
+                } else {
+                    try removeLink(at: linkURL)
                 }
-            } else {
-                let linkURL = try PathSecurity.validateSubpath(relativePath: cleanName, within: targetFolder)
-                try removeLink(at: linkURL)
+            }
+        }
+
+        // Earlier versions linked the two folders themselves into Scripts.
+        let itemPath = itemSourceURL.standardizedFileURL.path
+        for link in visibleContents(of: targetFolder) where ["scripts", "modules"].contains(link.lastPathComponent.lowercased()) {
+            if let destination = linkDestination(at: link), destination.standardizedFileURL.deletingLastPathComponent().path == itemPath {
+                try removeLink(at: link)
             }
         }
     }

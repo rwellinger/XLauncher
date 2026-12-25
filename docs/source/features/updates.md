@@ -33,3 +33,12 @@ Navigate to the **Updates** tab:
 - **Update Individual Add-ons**: Click **Update** next to any add-on with an available update.
 - **Update All**: Downloads and applies all available updates in sequence.
 - **Live Console**: Click the **Console** button in the header bar to view real-time download logs, HTTP responses, and file operations.
+
+---
+
+## What an Update Leaves Alone
+
+- **Your settings**: SkunkCrafts add-ons mark some files as "install once", for example GPS settings. They are delivered when missing and never replaced afterwards.
+- **The version after a failed download**: If a file cannot be downloaded, the update is reported as failed and stays on offer. Run it again later.
+
+Add-ons that use the newer SkunkCrafts protocol (version 2) are not supported yet and say so in the Updates tab. Use the SkunkCrafts Updater for those.

@@ -28,6 +28,7 @@ final class SymlinkServiceTests: XCTestCase {
     var tempDir: URL!
     var dataFolder: URL!
     var targetFolder: URL!
+    var modulesFolder: URL!
     let service = SymlinkService.shared
     let fm = FileManager.default
 
@@ -36,6 +37,7 @@ final class SymlinkServiceTests: XCTestCase {
         tempDir = fm.temporaryDirectory.appendingPathComponent("XLauncher_SymlinkTests_\(UUID().uuidString)")
         dataFolder = tempDir.appendingPathComponent("Data")
         targetFolder = tempDir.appendingPathComponent("Target")
+        modulesFolder = tempDir.appendingPathComponent("Modules")
 
         try fm.createDirectory(at: dataFolder, withIntermediateDirectories: true)
         try fm.createDirectory(at: targetFolder, withIntermediateDirectories: true)
@@ -153,17 +155,17 @@ final class SymlinkServiceTests: XCTestCase {
         let scriptItem = LuaScript(name: "fps_counter.lua", isEnabled: false, folderName: "fps_counter.lua", isDirectory: false)
 
         // Enable
-        try service.setLuaScriptEnabled(item: scriptItem, enabled: true, dataFolder: dataFolder, targetFolder: targetFolder)
+        try service.setLuaScriptEnabled(item: scriptItem, enabled: true, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
         let linkURL = targetFolder.appendingPathComponent("fps_counter.lua")
         XCTAssertTrue(fm.fileExists(atPath: linkURL.path))
 
-        let scanned = try service.scanLuaScripts(dataFolder: dataFolder, targetFolder: targetFolder)
+        let scanned = try service.scanLuaScripts(dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
         XCTAssertEqual(scanned.count, 1)
         XCTAssertTrue(scanned[0].isEnabled)
         XCTAssertFalse(scanned[0].isDirectory)
 
         // Disable
-        try service.setLuaScriptEnabled(item: scriptItem, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder)
+        try service.setLuaScriptEnabled(item: scriptItem, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
         XCTAssertFalse(fm.fileExists(atPath: linkURL.path))
     }
 
@@ -179,20 +181,20 @@ final class SymlinkServiceTests: XCTestCase {
         let bundleItem = LuaScript(name: "MyBundle", isEnabled: false, folderName: "MyBundle", isDirectory: true)
 
         // Enable bundle
-        try service.setLuaScriptEnabled(item: bundleItem, enabled: true, dataFolder: dataFolder, targetFolder: targetFolder)
+        try service.setLuaScriptEnabled(item: bundleItem, enabled: true, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
         let childLink1 = targetFolder.appendingPathComponent("subscript1.lua")
         let childLink2 = targetFolder.appendingPathComponent("subscript2.lua")
 
         XCTAssertTrue(fm.fileExists(atPath: childLink1.path))
         XCTAssertTrue(fm.fileExists(atPath: childLink2.path))
 
-        let scanned = try service.scanLuaScripts(dataFolder: dataFolder, targetFolder: targetFolder)
+        let scanned = try service.scanLuaScripts(dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
         XCTAssertEqual(scanned.count, 1)
         XCTAssertTrue(scanned[0].isEnabled)
         XCTAssertTrue(scanned[0].isDirectory)
 
         // Disable bundle
-        try service.setLuaScriptEnabled(item: bundleItem, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder)
+        try service.setLuaScriptEnabled(item: bundleItem, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
         XCTAssertFalse(fm.fileExists(atPath: childLink1.path))
         XCTAssertFalse(fm.fileExists(atPath: childLink2.path))
     }
@@ -229,5 +231,37 @@ final class SymlinkServiceTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: linkA.path), "Repaired link should now resolve to new source")
         let destination = try fm.destinationOfSymbolicLink(atPath: linkA.path)
         XCTAssertEqual(URL(fileURLWithPath: destination).resolvingSymlinksInPath().path, addonANew.resolvingSymlinksInPath().path)
+    }
+
+    func testLuaAddonWithScriptsAndModulesFolders() throws {
+        let source = dataFolder.appendingPathComponent("SGES")
+        for path in ["Scripts/sges.lua", "Scripts/sges_data/a.png", "modules/lib.lua", "loose.lua", "Readme.txt"] {
+            let url = source.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "x".write(to: url, atomically: true, encoding: .utf8)
+        }
+        // What earlier versions left behind, next to a folder of the user.
+        try fm.createSymbolicLink(at: targetFolder.appendingPathComponent("Scripts"), withDestinationURL: source.appendingPathComponent("Scripts"))
+        try fm.createDirectory(at: targetFolder.appendingPathComponent("modules"), withIntermediateDirectories: true)
+
+        let item = LuaScript(name: "SGES", isEnabled: false, folderName: "SGES", isDirectory: true)
+        func isEnabled() throws -> Bool? {
+            try service.scanLuaScripts(dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder).first?.isEnabled
+        }
+        XCTAssertEqual(try isEnabled(), false)
+
+        try service.setLuaScriptEnabled(item: item, enabled: true, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: targetFolder.path)), ["sges.lua", "sges_data", "loose.lua", "modules"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: modulesFolder.path), ["lib.lua"])
+        XCTAssertEqual(try isEnabled(), true)
+
+        let sources = service.luaLinkSources(in: dataFolder)
+        XCTAssertEqual(Set(sources.scripts.keys), ["sges.lua", "sges_data", "loose.lua"])
+        XCTAssertEqual(Set(sources.modules.keys), ["lib.lua"])
+
+        try service.setLuaScriptEnabled(item: item, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: targetFolder.path), ["modules"])
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: modulesFolder.path).isEmpty)
+        XCTAssertEqual(try isEnabled(), false)
     }
 }

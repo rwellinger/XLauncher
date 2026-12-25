@@ -88,6 +88,10 @@ class PluginManager {
         launcherDataFolder.map { pathService.dataFolder(.luaScripts, in: $0) }
     }
 
+    var flyWithLuaModulesFolder: URL? {
+        xPlanePath.map { pathService.flyWithLuaModulesFolder(for: $0) }
+    }
+
     var flyWithLuaScriptsFolder: URL? {
         guard let xPlanePath = xPlanePath else { return nil }
         return pathService.flyWithLuaScriptsFolder(for: xPlanePath)
@@ -293,11 +297,10 @@ class PluginManager {
             )
         }
 
-        if let dataFolder = luaScriptsDataFolder, let targetFolder = flyWithLuaScriptsFolder {
-            symlinkService.repairStaleLinks(
-                in: targetFolder,
-                using: symlinkService.luaScriptLinkSources(in: dataFolder)
-            )
+        if let dataFolder = luaScriptsDataFolder, let targetFolder = flyWithLuaScriptsFolder, let modulesFolder = flyWithLuaModulesFolder {
+            let sources = symlinkService.luaLinkSources(in: dataFolder)
+            symlinkService.repairStaleLinks(in: targetFolder, using: sources.scripts)
+            symlinkService.repairStaleLinks(in: modulesFolder, using: sources.modules)
         }
     }
 
@@ -400,7 +403,7 @@ class PluginManager {
 
         let targetFolder = flyWithLuaScriptsFolder
         do {
-            self.luaScripts = try symlinkService.scanLuaScripts(dataFolder: luaScriptsFolder, targetFolder: targetFolder)
+            self.luaScripts = try symlinkService.scanLuaScripts(dataFolder: luaScriptsFolder, targetFolder: targetFolder, modulesFolder: flyWithLuaModulesFolder)
             ConsoleLogger.shared.log("Scanned \(self.luaScripts.count) Lua scripts (\(self.luaScripts.filter { $0.isEnabled }.count) enabled)", category: .lua)
         } catch {
             self.lastErrorMessage = "Error scanning Lua scripts: \(error.localizedDescription)"
@@ -591,12 +594,13 @@ class PluginManager {
 
     func toggleLuaScript(_ item: LuaScript) {
         guard let targetFolder = flyWithLuaScriptsFolder,
+              let modulesFolder = flyWithLuaModulesFolder,
               let sourceRoot = luaScriptsDataFolder else { return }
 
         let newEnabled = !item.isEnabled
 
         do {
-            try symlinkService.setLuaScriptEnabled(item: item, enabled: newEnabled, dataFolder: sourceRoot, targetFolder: targetFolder)
+            try symlinkService.setLuaScriptEnabled(item: item, enabled: newEnabled, dataFolder: sourceRoot, targetFolder: targetFolder, modulesFolder: modulesFolder)
             if let index = luaScripts.firstIndex(where: { $0.id == item.id }) {
                 luaScripts[index].isEnabled = newEnabled
                 ConsoleLogger.shared.log("\(newEnabled ? "Enabled" : "Disabled") Lua script '\(item.name)'", category: .lua)
@@ -836,8 +840,8 @@ class PluginManager {
     func deleteLuaScript(_ item: LuaScript) {
         guard let dataFolder = luaScriptsDataFolder else { return }
         do {
-            if let targetFolder = flyWithLuaScriptsFolder {
-                try? symlinkService.setLuaScriptEnabled(item: item, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder)
+            if let targetFolder = flyWithLuaScriptsFolder, let modulesFolder = flyWithLuaModulesFolder {
+                try? symlinkService.setLuaScriptEnabled(item: item, enabled: false, dataFolder: dataFolder, targetFolder: targetFolder, modulesFolder: modulesFolder)
             }
 
             let cleanName = try PathSecurity.sanitizePathComponent(item.folderName)
