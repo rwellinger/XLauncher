@@ -41,4 +41,6 @@ Navigate to the **Updates** tab:
 - **Your settings**: SkunkCrafts add-ons mark some files as "install once", for example GPS settings. They are delivered when missing and never replaced afterwards.
 - **The version after a failed download**: If a file cannot be downloaded, the update is reported as failed and stays on offer. Run it again later.
 
-Add-ons that use the newer SkunkCrafts protocol (version 2) are not supported yet and say so in the Updates tab. Use the SkunkCrafts Updater for those.
+An update does remove files the developer lists as obsolete, as the SkunkCrafts Updater does. Files you added yourself are never touched.
+
+Beta channels and packs of the SkunkCrafts Updater 4.x are not supported: XLauncher always compares with the main release, and lists every folder of a pack as its own add-on.

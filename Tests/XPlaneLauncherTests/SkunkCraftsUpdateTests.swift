@@ -60,9 +60,9 @@ final class SkunkCraftsUpdateTests: XCTestCase {
         try write("name|Test\nversion|1.0b6\nmodule|https://depot.invalid/depot/\nliveries|false\n", to: "skunkcrafts_updater.cfg")
         DepotStub.files = [
             "skunkcrafts_updater.cfg": "name|Test\nversion|1.0\nmodule|https://new.invalid/\nliveries|true\n",
-            "skunkcrafts_updater_whitelist.txt": "plugin.xpl|12345\nskunkcrafts_updater.cfg|999\nGTN.ini|-1\nzero.ini|0\nmax.ini|4294967295\n",
+            "skunkcrafts_updater_whitelist.txt": "plugin.xpl|12345\nskunkcrafts_updater.cfg|999\nGTN.ini|-1\nnew.ini|-1\nempty.txt|0\n",
             "plugin.xpl": "new",
-            "GTN.ini": "vendor", "zero.ini": "vendor", "max.ini": "vendor",
+            "GTN.ini": "vendor", "new.ini": "vendor", "empty.txt": "",
         ]
     }
 
@@ -85,15 +85,16 @@ final class SkunkCraftsUpdateTests: XCTestCase {
     }
 
     func testInstallOnceFilesKeepTheUsersContent() async throws {
-        for name in ["GTN.ini", "zero.ini"] { try write("mine", to: name) }
+        for name in ["GTN.ini", "empty.txt"] { try write("mine", to: name) }
 
         try await update()
 
         XCTAssertEqual(try read("plugin.xpl"), "new")
         XCTAssertEqual(try read("GTN.ini"), "mine")
-        XCTAssertEqual(try read("zero.ini"), "mine")
         // Not there yet, so it is delivered.
-        XCTAssertEqual(try read("max.ini"), "vendor")
+        XCTAssertEqual(try read("new.ini"), "vendor")
+        // 0 is the ordinary checksum of an empty file.
+        XCTAssertEqual(try read("empty.txt"), "")
     }
 
     func testInstallOnceFilesDoNotCountAsModified() async throws {
@@ -143,20 +144,104 @@ final class SkunkCraftsUpdateTests: XCTestCase {
         } catch {}
     }
 
-    func testNewerProtocolIsRefused() async throws {
-        DepotStub.files["skunkcrafts_updater.cfg"] = "version|2.0\nprotocol|2\n"
+    private func assertUpdateFails(_ expected: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         do {
-            _ = try await service.checkAddonStatus(folderURL: addon, config: config)
-            XCTFail("Unsupported protocol must be reported")
+            try await update()
+            XCTFail("The update must fail", file: file, line: line)
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("protocol 2"), error.localizedDescription)
+            XCTAssertTrue(expected.isEmpty || error.localizedDescription.contains(expected), error.localizedDescription, file: file, line: line)
         }
+        XCTAssertTrue(try read("skunkcrafts_updater.cfg").contains("version|1.0b6"), file: file, line: line)
+    }
+
+    func testLockedDepotIsLeftAlone() async throws {
+        DepotStub.files["skunkcrafts_updater.cfg"] = "name|Test\nversion|1.0\nlocked|true\n"
+        try await assertUpdateFails("publishing")
+        XCTAssertFalse(fm.fileExists(atPath: addon.appendingPathComponent("plugin.xpl").path))
+    }
+
+    func testObsoleteFilesAreRemoved() async throws {
+        try fm.createDirectory(at: addon.appendingPathComponent("folder"), withIntermediateDirectories: true)
+        for name in ["old.png", "mine.png", "folder/old.obj", "skunkcrafts_updater_ignore.txt"] { try write("old.png", to: name) }
+        let outside = addon.deletingLastPathComponent().appendingPathComponent("outside-\(UUID().uuidString)")
+        try "x".write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: outside) }
+        // Folders, published files in another case, the user's own files and
+        // paths outside the add-on must all survive.
+        DepotStub.files["skunkcrafts_updater_blacklist.txt"] =
+            "old.png\nfolder\nfolder/old.obj\nPlugin.xpl\nskunkcrafts_updater_ignore.txt\nskunkcrafts_updater.cfg\n../\(outside.lastPathComponent)\nmissing\n"
+
+        let before = try await service.checkAddonStatus(folderURL: addon, config: config)
+        XCTAssertTrue(before.statusMessage.contains("6 modified"), before.statusMessage)
+
+        try await update()
+
+        XCTAssertFalse(fm.fileExists(atPath: addon.appendingPathComponent("old.png").path))
+        XCTAssertFalse(fm.fileExists(atPath: addon.appendingPathComponent("folder/old.obj").path))
+        for name in ["mine.png", "folder", "plugin.xpl", "skunkcrafts_updater_ignore.txt", "skunkcrafts_updater.cfg"] {
+            XCTAssertTrue(fm.fileExists(atPath: addon.appendingPathComponent(name).path), name)
+        }
+        XCTAssertTrue(fm.fileExists(atPath: outside.path))
+    }
+
+    func testObsoleteFilesStayWhenTheUpdateFails() async throws {
+        try write("x", to: "old.png")
+        DepotStub.files["skunkcrafts_updater_blacklist.txt"] = "old.png\n"
+        DepotStub.files["plugin.xpl"] = nil
+        try await assertUpdateFails("plugin.xpl")
+        XCTAssertTrue(fm.fileExists(atPath: addon.appendingPathComponent("old.png").path))
+    }
+
+    func testDownloadOfWrongSizeIsRejected() async throws {
+        DepotStub.files["skunkcrafts_updater_sizeslist.txt"] = "plugin.xpl|4\nGTN.ini|-1\n"
+        try await assertUpdateFails("plugin.xpl")
+        XCTAssertFalse(fm.fileExists(atPath: addon.appendingPathComponent("plugin.xpl").path))
+
+        DepotStub.files["skunkcrafts_updater_sizeslist.txt"] = "plugin.xpl|3\nGTN.ini|-1\n"
+        try await update()
+        XCTAssertEqual(try read("plugin.xpl"), "new")
+    }
+
+    func testOutdatedListIsRejected() async throws {
+        DepotStub.files["skunkcrafts_updater_sizeslist.txt"] = "plugin.xpl|3\n"
+        DepotStub.files["skunkcrafts_updater_blacklist.txt"] = ""
+        func publish(whitelist: UInt32) {
+            let sizes = FileChecksum.crc32(of: Data("plugin.xpl|3\n".utf8))
+            DepotStub.files["skunkcrafts_updater.cfg"] = "name|Test\nversion|1.0\nlists|\(whitelist);\(sizes);0\n"
+        }
+        publish(whitelist: 1)
+        try await assertUpdateFails("outdated")
+
+        publish(whitelist: FileChecksum.crc32(of: Data(DepotStub.files["skunkcrafts_updater_whitelist.txt"]!.utf8)))
+        try await update()
+        XCTAssertTrue(try read("skunkcrafts_updater.cfg").contains("version|1.0\n"))
+    }
+
+    func testManifestReplacesTheListsInProtocol2() async throws {
+        DepotStub.files["skunkcrafts_updater.cfg"] = "name|Test\nversion|1.0\nprotocol|2\n"
+        DepotStub.files["skunkcrafts_updater_whitelist.txt"] = nil
+        try await assertUpdateFails("")
+
+        DepotStub.files["skunkcrafts_updater_manifest.txt"] = "plugin.xpl|12345|4\nGTN.ini|-1|-1\n"
+        try await assertUpdateFails("plugin.xpl")
+
+        DepotStub.files["skunkcrafts_updater_manifest.txt"] = "plugin.xpl|12345|3\nGTN.ini|-1|-1\n"
+        try await update()
+        XCTAssertEqual(try read("plugin.xpl"), "new")
+        XCTAssertEqual(try read("GTN.ini"), "vendor")
+    }
+
+    func testLiveriesAreSkippedWhenSwitchedOff() async throws {
+        DepotStub.files["skunkcrafts_updater_whitelist.txt"]! += "liveries/a.png|1\n"
+        // Not on the server: downloading it would fail the update.
+        try await update()
+        XCTAssertFalse(fm.fileExists(atPath: addon.appendingPathComponent("liveries").path))
     }
 
     func testMergedConfigKeepsBetaDepotAndLineEndings() {
         let merged = service.mergedConfig(
             local: "# note\r\nversion=1\r\nmodule|beta\r\n",
-            remote: "version|2\nmodule|stable\nzone|custom\nname|N\n",
+            remote: "version|2\nmodule|stable\nzone|custom\nname|N\nchannel.beta|https://x\nlists|1;2;3\n",
             keepsDepot: true
         )
         XCTAssertEqual(merged, "# note\r\nversion=2\r\nmodule|beta\r\nname|N\r\n")

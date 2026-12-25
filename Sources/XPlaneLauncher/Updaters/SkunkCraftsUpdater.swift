@@ -45,8 +45,13 @@ final class SkunkCraftsUpdaterService: Sendable {
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 300
+        // Some hosts serve their files to browsers only. The official client
+        // identifies itself as one too, so depots are published with that in mind.
+        configuration.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
         session = URLSession(configuration: configuration)
     }
+
+    private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) XLauncher"
 
     // MARK: - Config Detection & Parsing
 
@@ -193,16 +198,30 @@ final class SkunkCraftsUpdaterService: Sendable {
         return request
     }
 
-    private func fetchTextContent(from url: URL) async throws -> String {
-        let (data, response) = try await session.data(for: Self.uncachedRequest(for: url))
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            throw URLError(.badServerResponse)
+    /// `cacheKey` goes into the query, so a CDN never answers with an older copy.
+    /// Servers that refuse a query string are asked again without it.
+    private func fetchData(_ name: String, from depot: URL, cacheKey: (name: String, value: String)) async throws -> Data {
+        let url = depot.appendingPathComponent(name)
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        components?.queryItems = [URLQueryItem(name: cacheKey.name, value: cacheKey.value)]
+
+        var (data, response) = try await session.data(for: Self.uncachedRequest(for: components?.url ?? url))
+        if let status = (response as? HTTPURLResponse)?.statusCode, status == 403 || status == 404 {
+            (data, response) = try await session.data(for: Self.uncachedRequest(for: url))
         }
-        guard let content = String(data: data, encoding: .utf8) else {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
+            throw URLError((response as? HTTPURLResponse)?.statusCode == 404 ? .fileDoesNotExist : .badServerResponse)
+        }
+        return data
+    }
+
+    private func text(from data: Data) throws -> String {
+        guard var content = String(data: data, encoding: .utf8) else {
             throw URLError(.cannotDecodeContentData)
         }
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmed.hasPrefix("<!doctype") || trimmed.hasPrefix("<html") {
+        if content.hasPrefix("\u{FEFF}") { content.removeFirst() }
+        let start = content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if start.hasPrefix("<!doctype") || start.hasPrefix("<html") {
             throw URLError(.cannotParseResponse)
         }
         return content
@@ -231,24 +250,25 @@ final class SkunkCraftsUpdaterService: Sendable {
         case unverifiable
     }
 
-    /// Checksums that mark a file as "install once": it is delivered when
-    /// missing and belongs to the user afterwards (settings, caches).
-    private static let installOnceChecksums: Set<UInt32> = [0, 0xFFFF_FFFF]
+    /// The checksum -1 marks a file as "install once": it is delivered when
+    /// missing and belongs to the user afterwards (settings, profiles).
+    private static let installOnceChecksum = UInt32(bitPattern: -1)
 
     func localState(of item: SkunkCraftsFileItem, at url: URL) -> LocalFileState {
         guard fileManager.fileExists(atPath: url.path) else { return .missing }
         guard let expected = item.expectedCRC.flatMap(parseCRC32) else { return .unverifiable }
-        if Self.installOnceChecksums.contains(expected) { return .intact }
+        if expected == Self.installOnceChecksum { return .intact }
         guard let local = FileChecksum.crc32(of: url) else { return .unverifiable }
         return local == expected ? .intact : .modified
     }
 
-    /// Files that hold the updater's own state on this machine. The depot's
-    /// copies must never replace them.
+    /// Files that hold the updater's own state on this machine. A depot must
+    /// neither replace nor delete them.
     private func isClientFile(_ relativePath: String) -> Bool {
         let name = relativePath.lowercased()
         return name == "skunkcrafts_updater_ignore.txt"
             || (name.hasPrefix("skunkcrafts_updater") && name.hasSuffix(".cfg"))
+            || name.hasPrefix("skunkcrafts/")
     }
 
     // MARK: - Remote Depot
@@ -277,6 +297,10 @@ final class SkunkCraftsUpdaterService: Sendable {
 
     private func depotURL(for config: SkunkCraftsConfig) throws -> URL {
         guard var base = config.baseURL ?? config.remoteManifestURL else { throw URLError(.badURL) }
+        // Thranda's former server; older installations still name it.
+        for formerHost in ["72.2.11.3:8080", "72.2.11.34:8080"] {
+            base = base.replacingOccurrences(of: "://\(formerHost)/", with: "://updates.thranda.org/")
+        }
         if base.hasSuffix("skunkcrafts_updater.cfg") {
             base = String(base.dropLast("skunkcrafts_updater.cfg".count))
         }
@@ -287,28 +311,103 @@ final class SkunkCraftsUpdaterService: Sendable {
         return url
     }
 
-    private func fetchRemoteConfig(from depot: URL) async throws -> RemoteConfig {
-        let config = RemoteConfig(content: try await fetchTextContent(from: depot.appendingPathComponent("skunkcrafts_updater.cfg")))
-        // Newer depots publish a different file list. Without it an update would
-        // change nothing but the version number, so refuse instead of guessing.
-        if let level = config["protocol"].flatMap({ Int($0) }), level > 1 {
-            throw AppError.custom("This add-on uses the newer SkunkCrafts protocol \(level), which XLauncher does not support yet. Use the SkunkCrafts Updater instead.")
+    /// What a depot currently publishes.
+    private struct Release {
+        let config: RemoteConfig
+        let version: String
+        let files: [SkunkCraftsFileItem]
+        /// Exact download sizes; files without a known size are left out.
+        let sizes: [String: Int64]
+        /// Files to remove from the installation.
+        let obsolete: [String]
+    }
+
+    private func fetchRelease(from depot: URL) async throws -> Release {
+        let now = String(Int(Date().timeIntervalSince1970))
+        let config = RemoteConfig(content: try text(from: try await fetchData("skunkcrafts_updater.cfg", from: depot, cacheKey: ("t", now))))
+        guard let version = config["version"], !version.isEmpty else {
+            throw AppError.custom("The server of this add-on returned no valid configuration.")
         }
-        return config
+        guard config["locked"] != "true" else {
+            throw AppError.custom("The developer is publishing an update right now. Try again later.")
+        }
+
+        // "lists|<whitelist>;<sizeslist>;<blacklist>": checksums that tell lists
+        // of this release from older ones a CDN may still hold.
+        let checksums = (config["lists"] ?? "").components(separatedBy: ";").map(parseCRC32)
+        func list(_ name: String, _ index: Int) async throws -> String {
+            let expected = checksums.count == 3 ? checksums[index] : nil
+            let data = try await fetchData("skunkcrafts_updater_\(name).txt", from: depot, cacheKey: ("v", expected.map(String.init) ?? version))
+            if let expected, FileChecksum.crc32(of: data) != expected {
+                throw AppError.custom("The server still delivers an outdated file list. Try again later.")
+            }
+            return try text(from: data)
+        }
+        /// Not every depot has these. One that is announced must be there, though.
+        func optionalList(_ name: String, _ index: Int) async throws -> String {
+            do {
+                return try await list(name, index)
+            } catch where checksums.count != 3 {
+                return ""
+            }
+        }
+
+        let files: [SkunkCraftsFileItem]
+        let sizes: [(String, Int64)]
+        if let level = config["protocol"].flatMap({ Int($0) }), level >= 2 {
+            // One manifest, "path|crc|size", replaces whitelist and sizeslist.
+            // The 4.x client reads it, but the publishing guide does not cover it.
+            let name = config["manifest"] ?? "skunkcrafts_updater_manifest.txt"
+            files = parseWhitelist(content: try text(from: try await fetchData(name, from: depot, cacheKey: ("v", version))))
+                .filter { !isClientFile($0.relativePath) }
+            sizes = files.compactMap { file in file.expectedSize.map { (file.relativePath, $0) } }
+        } else {
+            files = parseWhitelist(content: try await list("whitelist", 0)).filter { !isClientFile($0.relativePath) }
+            sizes = parseWhitelist(content: try await optionalList("sizeslist", 1)).compactMap { item in
+                item.expectedCRC.flatMap { Int64($0) }.map { (item.relativePath, $0) }
+            }
+        }
+        // A published file wins over the blacklist, whatever the case: on a Mac
+        // "Wing.obj" and "wing.obj" are usually the same file.
+        let published = Set(files.map { $0.relativePath.lowercased() })
+        let obsolete = parseBlacklist(content: try await optionalList("blacklist", 2))
+            .filter { !isClientFile($0) && !published.contains($0.lowercased()) }
+
+        return Release(
+            config: config,
+            version: version,
+            files: files,
+            sizes: Dictionary(sizes.filter { $0.1 >= 0 }, uniquingKeysWith: { _, last in last }),
+            obsolete: obsolete.sorted()
+        )
     }
 
-    private func fetchWhitelist(from depot: URL) async throws -> [SkunkCraftsFileItem] {
-        let content = try await fetchTextContent(from: depot.appendingPathComponent("skunkcrafts_updater_whitelist.txt"))
-        return parseWhitelist(content: content).filter { !isClientFile($0.relativePath) }
+    /// Obsolete files that are still installed. Only files, never folders.
+    private func installedObsoleteFiles(of release: Release, in addonFolder: URL) -> [(path: String, url: URL)] {
+        release.obsolete.compactMap { path in
+            guard let url = try? PathSecurity.validateSubpath(relativePath: path, within: addonFolder),
+                  let type = (try? fileManager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType,
+                  type != .typeDirectory else { return nil }
+            return (path, url)
+        }
     }
 
-    /// Takes over what the depot publishes but keeps the lines only this
-    /// machine knows about, such as a disabled update or skipped liveries.
+    /// What the user excluded: the ignore file, and liveries if switched off.
+    private func userExclusions(in addonFolder: URL) -> Set<String> {
+        var excluded = parseIgnoreFile(in: addonFolder)
+        if let url = findConfig(in: addonFolder), let content = try? String(contentsOf: url, encoding: .utf8),
+           RemoteConfig(content: content)["liveries"]?.lowercased() == "false" {
+            excluded.insert("liveries")
+        }
+        return excluded
+    }
+
+    /// Takes over name, version and depot address from the published config.
+    /// All other lines belong to this machine or to the official client.
     func mergedConfig(local: String, remote: String, keepsDepot: Bool) -> String {
-        var localKeys: Set<String> = ["disabled", "locked", "liveries"]
-        if keepsDepot { localKeys.formUnion(["module", "zone", "url", "base_url", "manifest_url"]) }
+        let adoptedKeys: Set<String> = keepsDepot ? ["name", "version"] : ["name", "version", "module", "zone"]
 
-        var pending = RemoteConfig(content: remote).entries.filter { !localKeys.contains($0.key) }
+        var pending = RemoteConfig(content: remote).entries.filter { adoptedKeys.contains($0.key) }
         let lineEnding = local.contains("\r\n") ? "\r\n" : "\n"
         var lines = local.components(separatedBy: lineEnding)
         for index in lines.indices {
@@ -347,30 +446,21 @@ final class SkunkCraftsUpdaterService: Sendable {
         let baseURL = try depotURL(for: config)
         await logHandler("[SkunkCrafts] Checking \(config.name) from \(baseURL.absoluteString)...")
 
-        // 1. Fetch remote skunkcrafts_updater.cfg
-        let remoteVersion = try await fetchRemoteConfig(from: baseURL)["version"]
-        await logHandler("[SkunkCrafts] Remote version: \(remoteVersion ?? "unknown")")
+        // 1. Fetch what the depot publishes
+        let release = try await fetchRelease(from: baseURL)
+        let remoteVersion = release.version
+        await logHandler("[SkunkCrafts] Remote version: \(remoteVersion) (\(release.files.count) files)")
 
-        // 2. Fetch remote whitelist (skunkcrafts_updater_whitelist.txt)
-        var whitelistItems: [SkunkCraftsFileItem] = []
-        do {
-            whitelistItems = try await fetchWhitelist(from: baseURL)
-            await logHandler("[SkunkCrafts] Fetched skunkcrafts_updater_whitelist.txt (\(whitelistItems.count) entries)")
-        } catch {
-            await logHandler("[SkunkCrafts] Could not fetch the file list of \(config.name), comparing versions only: \(error.localizedDescription)")
-        }
-
-        // 3. Fetch remote blacklist & read local ignore
-        var ignoredSet = parseIgnoreFile(in: folderURL)
-        let blacklistURL = baseURL.appendingPathComponent("skunkcrafts_updater_blacklist.txt")
-        if let blacklistText = try? await fetchTextContent(from: blacklistURL) {
-            ignoredSet.formUnion(parseBlacklist(content: blacklistText))
-            await logHandler("[SkunkCrafts] Fetched skunkcrafts_updater_blacklist.txt")
-        }
-
-        // 4. Compare local CRC vs distant CRC for all whitelist files
+        // 2. Files to remove
+        let ignoredSet = userExclusions(in: folderURL)
         var modifiedCount = 0
-        for item in whitelistItems {
+        for (path, _) in installedObsoleteFiles(of: release, in: folderURL) {
+            modifiedCount += 1
+            await logHandler("[SkunkCrafts] Obsolete file: \(path)")
+        }
+
+        // 3. Compare local CRC vs distant CRC for all whitelist files
+        for item in release.files {
             if isIgnored(relativePath: item.relativePath, ignoredSet: ignoredSet) {
                 await logHandler("[SkunkCrafts] Ignored file: \(item.relativePath)")
                 continue
@@ -398,7 +488,7 @@ final class SkunkCraftsUpdaterService: Sendable {
 
         var versionMismatch = false
         var localIsNewer = false
-        if let remoteVersion, let localVersion = config.version {
+        if let localVersion = config.version {
             versionMismatch = VersionComparator.isNewer(remoteVersion, than: localVersion)
             localIsNewer = VersionComparator.isNewer(localVersion, than: remoteVersion)
         }
@@ -409,18 +499,18 @@ final class SkunkCraftsUpdaterService: Sendable {
         // not be compared against the older manifest at all.
         let isUpdateAvailable = versionMismatch
         let needsRepair = !versionMismatch && !localIsNewer && modifiedCount > 0
-        let latestVersion = localIsNewer ? config.version : (remoteVersion ?? config.version)
+        let latestVersion = localIsNewer ? config.version : remoteVersion
 
         var statusMessage = "Up to date"
-        if versionMismatch, let rVersion = remoteVersion {
+        if versionMismatch {
             if modifiedCount > 0 {
-                statusMessage = "Update available (\(rVersion) - \(modifiedCount) modified files)"
+                statusMessage = "Update available (\(remoteVersion) - \(modifiedCount) modified files)"
             } else {
-                statusMessage = "Update available (\(rVersion))"
+                statusMessage = "Update available (\(remoteVersion))"
             }
-            await logHandler("[SkunkCrafts] Newer remote version found: Local '\(config.version ?? "none")' vs Remote '\(rVersion)'")
+            await logHandler("[SkunkCrafts] Newer remote version found: Local '\(config.version ?? "none")' vs Remote '\(remoteVersion)'")
         } else if localIsNewer {
-            await logHandler("[SkunkCrafts] Local version '\(config.version ?? "none")' is newer than remote '\(remoteVersion ?? "none")'. \(config.name) is up to date.")
+            await logHandler("[SkunkCrafts] Local version '\(config.version ?? "none")' is newer than remote '\(remoteVersion)'. \(config.name) is up to date.")
         } else if needsRepair {
             statusMessage = "Up to date (\(modifiedCount) modified file\(modifiedCount > 1 ? "s" : ""))"
             await logHandler("[SkunkCrafts] \(config.name) is on the latest version; \(modifiedCount) file\(modifiedCount > 1 ? "s differ" : " differs") locally")
@@ -440,20 +530,15 @@ final class SkunkCraftsUpdaterService: Sendable {
         let baseURL = try depotURL(for: config)
         await logHandler("[SkunkCrafts] Starting update download for \(config.name)...")
 
-        // 1. Fetch remote config and whitelist. Both are required: without the
-        // file list there is nothing to install.
-        let remoteConfig = try await fetchRemoteConfig(from: baseURL)
-        let whitelistItems = try await fetchWhitelist(from: baseURL)
+        // 1. Fetch what the depot publishes
+        let release = try await fetchRelease(from: baseURL)
 
-        // 2. Fetch remote blacklist & read local ignore
-        var ignoredSet = parseIgnoreFile(in: addonFolder)
-        if let blacklistText = try? await fetchTextContent(from: baseURL.appendingPathComponent("skunkcrafts_updater_blacklist.txt")) {
-            ignoredSet.formUnion(parseBlacklist(content: blacklistText))
-        }
+        // 2. What the user excluded
+        let ignoredSet = userExclusions(in: addonFolder)
 
         // 3. Filter files needing download
         var filesToDownload: [SkunkCraftsFileItem] = []
-        for item in whitelistItems {
+        for item in release.files {
             if isIgnored(relativePath: item.relativePath, ignoredSet: ignoredSet) {
                 await logHandler("[SkunkCrafts] Skipping ignored file: \(item.relativePath)")
                 continue
@@ -470,13 +555,6 @@ final class SkunkCraftsUpdaterService: Sendable {
             if localState(of: item, at: localFileURL) != .intact {
                 filesToDownload.append(item)
             }
-        }
-
-        if filesToDownload.isEmpty {
-            await logHandler("[SkunkCrafts] No files required download.")
-            try recordInstalledRelease(remoteConfig, in: addonFolder)
-            await progressHandler("Up to date", 1.0)
-            return
         }
 
         let total = filesToDownload.count
@@ -508,6 +586,13 @@ final class SkunkCraftsUpdaterService: Sendable {
             let parentDir = destinationURL.deletingLastPathComponent()
             try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
+            // A size that does not match means a truncated or outdated copy.
+            if let expectedSize = release.sizes[item.relativePath], expectedSize != Int64(fileData.count) {
+                await logHandler("[SkunkCrafts] Wrong size for \(item.relativePath) (\(fileData.count) instead of \(expectedSize) bytes)")
+                failedPaths.append(item.relativePath)
+                continue
+            }
+
             try fileData.write(to: destinationURL, options: .atomic)
             await logHandler("[SkunkCrafts] Replaced \(item.relativePath) (\(fileData.count) bytes)")
         }
@@ -517,7 +602,13 @@ final class SkunkCraftsUpdaterService: Sendable {
             throw AppError.custom("\(failedPaths.count) of \(total) files could not be downloaded, e.g. \(first). Try again later.")
         }
 
-        try recordInstalledRelease(remoteConfig, in: addonFolder)
+        // Last, so a failed update never leaves the add-on without files it needs.
+        for (path, url) in installedObsoleteFiles(of: release, in: addonFolder) {
+            try fileManager.removeItem(at: url)
+            await logHandler("[SkunkCrafts] Removed obsolete file \(path)")
+        }
+
+        try recordInstalledRelease(release.config, in: addonFolder)
         await logHandler("[SkunkCrafts] Update completed successfully.")
         await progressHandler("Up to date", 1.0)
     }

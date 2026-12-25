@@ -40,6 +40,13 @@ enum FileChecksum {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// CRC32 (zlib polynomial) of data already in memory.
+    static func crc32(of data: Data) -> UInt32 {
+        data.withUnsafeBytes { buffer in
+            UInt32(zlib.crc32(0, buffer.bindMemory(to: Bytef.self).baseAddress, uInt(buffer.count)))
+        }
+    }
+
     /// CRC32 (zlib polynomial) of the file, or `nil` if it cannot be read.
     static func crc32(of fileURL: URL) -> UInt32? {
         var crc = zlib.crc32(0, nil, 0)
