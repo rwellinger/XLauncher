@@ -1067,8 +1067,8 @@ final class CSLManager {
                 // If XP12 lighting is enabled and this is a regular model package, apply it automatically
                 if UserDefaults.standard.bool(forKey: .enableCSLXP12Lights) && !pkgToUpdate.isResourcePackage {
                     let pkgDir = folderURL.appendingPathComponent(pkgName)
-                    CSLLightsUpdater.shared.processPackage(packageURL: pkgDir, flashingBeacons: true) { [weak self] msg in
-                        self?.log(msg)
+                    await self.convertLights { log in
+                        CSLLightsUpdater.shared.processPackage(packageURL: pkgDir, flashingBeacons: true, onLog: log)
                     }
                 }
 
@@ -1166,6 +1166,17 @@ final class CSLManager {
 
     var isApplyingLights: Bool = false
 
+    /// Rewriting a package touches thousands of files, so it runs off the main
+    /// actor. Its messages are logged together once it is done.
+    private func convertLights(_ work: @escaping @Sendable (_ log: @escaping (String) -> Void) -> Void) async {
+        let messages = await Task.detached(priority: .userInitiated) {
+            var collected: [String] = []
+            work { collected.append($0) }
+            return collected
+        }.value
+        messages.forEach { log($0) }
+    }
+
     func applyXP12LightsToAll(flashingBeacons: Bool = true) {
         guard let folderURL = cslFolderURL else { return }
         guard !isApplyingLights else { return }
@@ -1176,8 +1187,8 @@ final class CSLManager {
             let installedPackages = self.packages.filter { $0.isInstalled && !$0.isResourcePackage }
             for pkg in installedPackages {
                 let pkgDir = folderURL.appendingPathComponent(pkg.name)
-                CSLLightsUpdater.shared.processPackage(packageURL: pkgDir, flashingBeacons: flashingBeacons) { [weak self] msg in
-                    self?.log(msg)
+                await self.convertLights { log in
+                    CSLLightsUpdater.shared.processPackage(packageURL: pkgDir, flashingBeacons: flashingBeacons, onLog: log)
                 }
             }
             self.isApplyingLights = false
@@ -1200,8 +1211,8 @@ final class CSLManager {
             let installedPackages = self.packages.filter { $0.isInstalled && !$0.isResourcePackage }
             for pkg in installedPackages {
                 let pkgDir = folderURL.appendingPathComponent(pkg.name)
-                CSLLightsUpdater.shared.revertPackage(packageURL: pkgDir) { [weak self] msg in
-                    self?.log(msg)
+                await self.convertLights { log in
+                    CSLLightsUpdater.shared.revertPackage(packageURL: pkgDir, onLog: log)
                 }
             }
             self.isApplyingLights = false

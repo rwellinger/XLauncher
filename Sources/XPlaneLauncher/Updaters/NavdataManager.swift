@@ -60,6 +60,9 @@ final class NavdataManager {
     let apiClient: NavigraphAPIClient
     private let scanner = NavdataScanner()
 
+    /// The scan in flight; a newer one replaces it.
+    private var scanTask: Task<Void, Never>?
+
     var isUpdatingAny: Bool {
         addons.contains { $0.isUpdating }
     }
@@ -92,17 +95,43 @@ final class NavdataManager {
 
     // MARK: - Scanning & Refreshing
 
+    /// Rescans off the main actor. Safe to call repeatedly: only the result of
+    /// the latest scan is used.
     func scanAndRefresh() {
+        scanTask?.cancel()
+
         guard let xPlaneURL else {
-            self.addons = []
-            self.backups = []
+            scanTask = nil
+            isScanning = false
+            addons = []
+            backups = []
             return
         }
 
-        self.isScanning = true
-        self.addons = scanner.scanAddons(xPlaneURL: xPlaneURL, launcherDataFolder: launcherDataFolder, catalog: catalog)
-        self.backups = scanner.scanBackups(xPlaneURL: xPlaneURL)
-        self.isScanning = false
+        isScanning = true
+        let scanner = self.scanner
+        let dataFolder = launcherDataFolder
+        let catalog = self.catalog
+
+        scanTask = Task { [weak self] in
+            let (found, backups) = await Task.detached(priority: .userInitiated) {
+                (scanner.scanAddons(xPlaneURL: xPlaneURL, launcherDataFolder: dataFolder, catalog: catalog),
+                 scanner.scanBackups(xPlaneURL: xPlaneURL))
+            }.value
+
+            guard let self, !Task.isCancelled else { return }
+            // An update in progress keeps its row, or its progress would vanish.
+            let updating = self.addons.filter(\.isUpdating)
+            self.addons = found.map { item in updating.first { $0.id == item.id } ?? item }
+            self.backups = backups
+            self.isScanning = false
+            self.scanTask = nil
+        }
+    }
+
+    /// Waits for the scan in flight, if any.
+    func waitForScan() async {
+        while let task = scanTask { await task.value }
     }
 
     func checkOnlinePackages() async {
@@ -150,10 +179,12 @@ final class NavdataManager {
     func updateAddon(_ item: DetectedNavdataItem) async {
         guard let xPlaneURL else { return }
 
-        guard let index = addons.firstIndex(where: { $0.id == item.id }) else { return }
-        addons[index].isUpdating = true
-        addons[index].statusMessage = "Requesting download URL..."
-        addons[index].progress = 0.0
+        guard let row = addons.first(where: { $0.id == item.id }), !row.isUpdating else { return }
+        modify(item.id) {
+            $0.isUpdating = true
+            $0.statusMessage = "Requesting download URL..."
+            $0.progress = 0.0
+        }
 
         let cycle = item.latestCycle ?? currentCycleInfo?.cycle ?? catalog?.cycle ?? "2608"
         let internalId = currentCycleInfo?.cycleInternalId ?? catalog?.internalId ?? "\(cycle)r1"
@@ -179,60 +210,88 @@ final class NavdataManager {
             try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
             // 1. Request Download URL from Navigraph
-            addons[index].statusMessage = "Authorizing download..."
+            modify(item.id) { $0.statusMessage = "Authorizing download..." }
             let downloadURL = try await apiClient.requestDownloadURL(filename: masterfile, internalId: internalId)
 
             // 2. Download Package
-            addons[index].statusMessage = "Downloading package..."
+            modify(item.id) { $0.statusMessage = "Downloading package..." }
             try await apiClient.downloadPackageFile(from: downloadURL, destinationURL: zipDownloadURL) { progress, downloaded, total in
                 Task { @MainActor in
-                    guard let idx = self.addons.firstIndex(where: { $0.id == item.id }) else { return }
-                    self.addons[idx].progress = progress * 0.5
-                    self.addons[idx].statusMessage = "Downloading: \(ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
+                    self.modify(item.id) {
+                        // A late report must not overwrite the steps that follow.
+                        guard $0.isUpdating, $0.progress <= 0.5 else { return }
+                        $0.progress = progress * 0.5
+                        $0.statusMessage = "Downloading: \(ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
+                    }
                 }
             }
 
             log("Download complete for '\(item.definition.name)'. Creating safety backup...")
-            addons[index].statusMessage = "Creating backup..."
-            addons[index].progress = 0.6
+            modify(item.id) {
+                $0.statusMessage = "Creating backup..."
+                $0.progress = 0.6
+            }
 
             // 3. Safety Backup
-            try createBackup(for: item, xPlaneURL: xPlaneURL)
+            if let fileCount = try await Task.detached(priority: .userInitiated, operation: {
+                try Self.createBackup(for: item, xPlaneURL: xPlaneURL)
+            }).value {
+                log("Backup created for '\(item.definition.name)' with \(fileCount) files.")
+            }
 
             // 4. Extract Archive
             log("Extracting archive...")
-            addons[index].statusMessage = "Extracting..."
-            addons[index].progress = 0.75
+            modify(item.id) {
+                $0.statusMessage = "Extracting..."
+                $0.progress = 0.75
+            }
 
-            try ZipExtractor.extract(archiveAt: zipDownloadURL, to: extractDir)
+            try await Task.detached(priority: .userInitiated) {
+                try ZipExtractor.extract(archiveAt: zipDownloadURL, to: extractDir)
+            }.value
 
             // 5. Install Extracted Files into Target Directory
             log("Installing files to: \(item.targetURL.path)")
-            addons[index].statusMessage = "Installing..."
-            addons[index].progress = 0.9
+            modify(item.id) {
+                $0.statusMessage = "Installing..."
+                $0.progress = 0.9
+            }
 
-            try installExtractedFiles(from: extractDir, to: item.targetURL)
+            try await Task.detached(priority: .userInitiated) {
+                try Self.installExtractedFiles(from: extractDir, to: item.targetURL)
+            }.value
 
             // 6. Cleanup Temp Directory
             try? FileManager.default.removeItem(at: tempDir)
 
             log("Update completed successfully for '\(item.definition.name)' (Cycle \(cycle)).")
-            addons[index].isUpdating = false
-            addons[index].isUpdateAvailable = false
-            addons[index].currentCycle = cycle
-            addons[index].currentRevision = item.latestRevision ?? "1"
-            addons[index].statusMessage = "Up to date (Cycle \(cycle))"
-            addons[index].progress = 1.0
+            modify(item.id) {
+                $0.isUpdating = false
+                $0.isUpdateAvailable = false
+                $0.currentCycle = cycle
+                $0.currentRevision = item.latestRevision ?? "1"
+                $0.statusMessage = "Up to date (Cycle \(cycle))"
+                $0.progress = 1.0
+            }
 
-            // Refresh backups and UI
-            self.backups = scanner.scanBackups(xPlaneURL: xPlaneURL)
-
+            // Refresh backups and UI. This also replaces a scan that may have
+            // read the folder before the new files were in place.
+            scanAndRefresh()
         } catch {
             try? FileManager.default.removeItem(at: tempDir)
             log("Error updating '\(item.definition.name)': \(error.localizedDescription)", level: .error)
-            addons[index].isUpdating = false
-            addons[index].statusMessage = "Update failed: \(error.localizedDescription)"
+            modify(item.id) {
+                $0.isUpdating = false
+                $0.statusMessage = "Update failed: \(error.localizedDescription)"
+            }
         }
+    }
+
+    /// Changes the row of an add-on if it is still listed. Rows are looked up
+    /// by id each time, because a rescan can replace the list during an update.
+    private func modify(_ id: DetectedNavdataItem.ID, _ change: (inout DetectedNavdataItem) -> Void) {
+        guard let index = addons.firstIndex(where: { $0.id == id }) else { return }
+        change(&addons[index])
     }
 
     // MARK: - Update All Addons
@@ -248,9 +307,10 @@ final class NavdataManager {
 
     // MARK: - Backup & Restore System
 
-    private func createBackup(for item: DetectedNavdataItem, xPlaneURL: URL) throws {
+    /// Returns the number of files backed up, or nil if there was nothing to back up.
+    nonisolated static func createBackup(for item: DetectedNavdataItem, xPlaneURL: URL) throws -> Int? {
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: item.targetURL.path) else { return }
+        guard fileManager.fileExists(atPath: item.targetURL.path) else { return nil }
 
         let customDataDir = xPlaneURL.appendingPathComponent("Custom Data")
         let backupRootDir = customDataDir.appendingPathComponent("Backup_Data")
@@ -265,30 +325,40 @@ final class NavdataManager {
             .replacingOccurrences(of: ":", with: "")
             .replacingOccurrences(of: " ", with: "_")
             .replacingOccurrences(of: ",", with: "")
-        let sanitizedName = item.definition.name.replacingOccurrences(of: " ", with: "_")
+        // A slash ("FF757/767") would nest the folder, where no scan finds it.
+        let sanitizedName = item.definition.name
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
         let backupSubdir = backupRootDir.appendingPathComponent("\(sanitizedName)_\(timestamp)")
         try fileManager.createDirectory(at: backupSubdir, withIntermediateDirectories: true)
 
         var backupFiles: [NavdataBackupFileEntry] = []
 
-        // Collect all files in target folder
-        if let enumerator = fileManager.enumerator(at: item.targetURL, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
-            for case let fileURL as URL in enumerator {
-                let resourceValues = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                if resourceValues?.isRegularFile == true {
-                    let relPath = fileURL.path.replacingOccurrences(of: item.targetURL.path + "/", with: "")
-                    let size = Int64(resourceValues?.fileSize ?? 0)
-                    backupFiles.append(NavdataBackupFileEntry(relative_path: relPath, size: size, checksum: nil))
-
-                    let destFileURL = backupSubdir.appendingPathComponent(relPath)
-                    try fileManager.createDirectory(at: destFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fileManager.copyItem(at: fileURL, to: destFileURL)
+        // Collect all files in target folder. Add-ons are symlinked into X-Plane,
+        // so the link is resolved first; walking the link itself finds nothing.
+        let sourceRoot = item.targetURL.resolvingSymlinksInPath()
+        if let enumerator = fileManager.enumerator(atPath: sourceRoot.path) {
+            while let relPath = enumerator.nextObject() as? String {
+                let name = (relPath as NSString).lastPathComponent
+                // Backups live inside "Custom Data", which is itself a target:
+                // without this every backup would contain all the others.
+                if name.hasPrefix(".") || name == backupRootDir.lastPathComponent {
+                    enumerator.skipDescendants()
+                    continue
                 }
+                guard enumerator.fileAttributes?[.type] as? FileAttributeType == .typeRegular else { continue }
+                let size = (enumerator.fileAttributes?[.size] as? NSNumber)?.int64Value ?? 0
+                backupFiles.append(NavdataBackupFileEntry(relative_path: relPath, size: size, checksum: nil))
+
+                let destFileURL = backupSubdir.appendingPathComponent(relPath)
+                try fileManager.createDirectory(at: destFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.copyItem(at: sourceRoot.appendingPathComponent(relPath), to: destFileURL)
             }
         }
 
         // Write verification.json
-        let cycleInfo = scanner.readCycleInfo(at: item.targetURL)
+        let cycleInfo = NavdataScanner().readCycleInfo(at: item.targetURL)
         let verification = NavdataBackupVerification(
             provider_name: item.definition.name,
             target_relative_path: item.definition.relativeTargetPath,
@@ -301,10 +371,10 @@ final class NavdataManager {
 
         let verificationData = try JSONEncoder().encode(verification)
         try verificationData.write(to: backupSubdir.appendingPathComponent("verification.json"))
-        log("Backup created for '\(item.definition.name)' with \(backupFiles.count) files.")
+        return backupFiles.count
     }
 
-    private func cleanupOldBackups(in backupRootDir: URL, providerName: String) {
+    private nonisolated static func cleanupOldBackups(in backupRootDir: URL, providerName: String) {
         let fileManager = FileManager.default
         guard let entries = try? fileManager.contentsOfDirectory(at: backupRootDir, includingPropertiesForKeys: nil) else { return }
 
@@ -318,7 +388,7 @@ final class NavdataManager {
         }
     }
 
-    private func installExtractedFiles(from sourceDir: URL, to targetDir: URL) throws {
+    nonisolated static func installExtractedFiles(from sourceDir: URL, to targetDir: URL) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
 
@@ -336,8 +406,6 @@ final class NavdataManager {
            let indexData = try? Data(contentsOf: indexFileURL),
            let packageIndex = try? FMSPackageIndexParser.parse(data: indexData, simulator: "XP12"),
            !packageIndex.fileMappings.isEmpty {
-
-            log("Installing package using index mapping for '\(packageIndex.addonName)' (\(packageIndex.fileMappings.count) files)...")
 
             for mapping in packageIndex.fileMappings {
                 let srcFile = actualSource.appendingPathComponent(mapping.source)
@@ -374,29 +442,32 @@ final class NavdataManager {
         }
     }
 
-    func restoreBackup(_ backup: NavdataBackupItem) throws {
+    func restoreBackup(_ backup: NavdataBackupItem) async throws {
         guard let xPlaneURL else { return }
-        let fileManager = FileManager.default
         let targetRelPath = backup.verification.target_relative_path ?? "Custom Data"
         let targetDir = xPlaneURL.appendingPathComponent(targetRelPath)
 
         log("Restoring backup from '\(backup.folderName)' to '\(targetRelPath)'...")
 
-        for fileEntry in backup.verification.files {
-            let srcFile = backup.folderURL.appendingPathComponent(fileEntry.relative_path)
-            let dstFile = targetDir.appendingPathComponent(fileEntry.relative_path)
+        try await Task.detached(priority: .userInitiated) {
+            let fileManager = FileManager.default
+            // Backups made by older versions may contain other backups.
+            for fileEntry in backup.verification.files where !fileEntry.relative_path.hasPrefix("Backup_Data/") {
+                let srcFile = backup.folderURL.appendingPathComponent(fileEntry.relative_path)
+                let dstFile = targetDir.appendingPathComponent(fileEntry.relative_path)
 
-            if fileManager.fileExists(atPath: srcFile.path) {
-                try fileManager.createDirectory(at: dstFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if fileManager.fileExists(atPath: dstFile.path) {
-                    try fileManager.removeItem(at: dstFile)
+                if fileManager.fileExists(atPath: srcFile.path) {
+                    try fileManager.createDirectory(at: dstFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if fileManager.fileExists(atPath: dstFile.path) {
+                        try fileManager.removeItem(at: dstFile)
+                    }
+                    try fileManager.copyItem(at: srcFile, to: dstFile)
                 }
-                try fileManager.copyItem(at: srcFile, to: dstFile)
             }
-        }
 
-        // Remove restored backup folder
-        try fileManager.removeItem(at: backup.folderURL)
+            // Remove restored backup folder
+            try fileManager.removeItem(at: backup.folderURL)
+        }.value
         log("Backup restore complete.")
 
         scanAndRefresh()

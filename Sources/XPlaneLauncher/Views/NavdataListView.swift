@@ -586,6 +586,7 @@ private struct NavdataAddonRow: View {
 private struct NavdataBackupsSheet: View {
     @Environment(NavdataManager.self) var navdataManager
     @Environment(\.dismiss) var dismiss
+    @State private var isRestoring = false
 
     var body: some View {
         NavigationStack {
@@ -626,10 +627,14 @@ private struct NavdataBackupsSheet: View {
                                 Spacer()
 
                                 Button("Restore") {
-                                    do {
-                                        try navdataManager.restoreBackup(backup)
-                                    } catch {
-                                        ConsoleLogger.shared.log("Failed to restore backup: \(error.localizedDescription)", category: .navdata, level: .error)
+                                    isRestoring = true
+                                    Task {
+                                        defer { isRestoring = false }
+                                        do {
+                                            try await navdataManager.restoreBackup(backup)
+                                        } catch {
+                                            ConsoleLogger.shared.log("Failed to restore backup: \(error.localizedDescription)", category: .navdata, level: .error)
+                                        }
                                     }
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -646,6 +651,7 @@ private struct NavdataBackupsSheet: View {
                             .padding(.vertical, 4)
                         }
                     }
+                    .disabled(isRestoring)
                 }
             }
             .navigationTitle("Navdata Backups & Rollback")
