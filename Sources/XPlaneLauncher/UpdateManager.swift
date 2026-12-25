@@ -329,7 +329,7 @@ class UpdateManager {
                 updatableAddons[i].isChecking = false
                 updatableAddons[i].isUpdateAvailable = false
                 updatableAddons[i].needsRepair = false
-                updatableAddons[i].statusMessage = "Check failed"
+                updatableAddons[i].statusMessage = (error as? AppError)?.errorDescription ?? "Check failed"
             }
         }
     }
