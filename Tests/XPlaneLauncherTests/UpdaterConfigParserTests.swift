@@ -366,6 +366,30 @@ final class UpdaterConfigParserTests: XCTestCase {
         XCTAssertEqual(VersionComparator.compare("1.14", "1.14"), .orderedSame)
     }
 
+    func testVersionComparatorHandlesAddonStyleSuffixes() {
+        // Oldest to newest; every later entry must be newer than every earlier one.
+        let ordered = [
+            ["1.0a2", "1.0b5", "1.0b6", "1.0-rc1", "1.0", "1.0.1", "1.0.1.2"],
+            ["12.1", "12.1r1", "12.1r2", "12.1r10", "12.2"],
+            ["1.0", "1.0a", "1.0b", "1.1"],
+            ["v1.12.1", "1.12.2b1", "v1.12.2"],
+            ["2025.9.30", "2025.10.1"],
+            ["20251001120000123456789", "20251001120000123456790"],
+        ]
+        for versions in ordered {
+            for older in versions.indices {
+                for newer in versions.indices where newer > older {
+                    XCTAssertTrue(VersionComparator.isNewer(versions[newer], than: versions[older]), "\(versions[newer]) > \(versions[older])")
+                    XCTAssertFalse(VersionComparator.isNewer(versions[older], than: versions[newer]), "\(versions[older]) < \(versions[newer])")
+                }
+            }
+        }
+
+        for (a, b) in [("1.0", "1.0.0"), ("V1.0", "1.0"), ("1.0R1", "1.0.0r1"), ("1.0-beta.2", "1.0b2"), ("1.0+5", "1.0+6")] {
+            XCTAssertEqual(VersionComparator.compare(a, b), .orderedSame, "\(a) == \(b)")
+        }
+    }
+
     func testSkunkCraftsNewerLocalVersionNotDowngraded() async throws {
         let addonDir = tempDir.appendingPathComponent("BetterPushBack")
         try fm.createDirectory(at: addonDir, withIntermediateDirectories: true)
