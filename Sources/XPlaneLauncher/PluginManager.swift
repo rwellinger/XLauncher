@@ -139,6 +139,9 @@ class PluginManager {
     /// False after a failed scan: `scenery` then does not reflect what is on disk
     /// and must not be written to scenery_packs.ini.
     private var isSceneryListReliable = true
+    /// scenery_packs.ini as `scenery` last matched it. Different content on disk
+    /// means that X-Plane, an installer or an editor has changed it since.
+    private var lastSeenSceneryIni: Data?
     var aircraft: [Aircraft] = []
     var luaScripts: [LuaScript] = []
 
@@ -413,12 +416,28 @@ class PluginManager {
 
         let customSceneryURL = pathService.customSceneryFolder(for: xPlanePath)
         let iniURL = pathService.sceneryPacksIniURL(for: xPlanePath)
+        // Taken before the scan: a change in between is then noticed later on
+        // instead of being missed.
+        lastSeenSceneryIni = try? sceneryService.readIniData(at: iniURL)
         do {
+            // Packs keep their id across scans, so that a selection or a drag in
+            // progress still refers to the same rows.
+            var knownIds = Dictionary(scenery.map { ($0.folderName, $0.id) }, uniquingKeysWith: { first, _ in first })
             self.scenery = try sceneryService.scanScenery(
                 customSceneryFolder: customSceneryURL,
                 managedSceneryFolder: sceneryDataFolder,
                 iniURL: iniURL
-            )
+            ).map { item in
+                guard let id = knownIds.removeValue(forKey: item.folderName) else { return item }
+                return Scenery(
+                    id: id,
+                    name: item.name,
+                    isEnabled: item.isEnabled,
+                    folderName: item.folderName,
+                    isManaged: item.isManaged,
+                    iniLine: item.iniLine
+                )
+            }
             isSceneryListReliable = true
             ConsoleLogger.shared.log("Scanned \(self.scenery.count) scenery packs (\(self.scenery.filter { $0.isEnabled }.count) enabled)", category: .scenery)
         } catch {
@@ -426,6 +445,60 @@ class PluginManager {
             self.lastErrorMessage = "Error scanning Custom Scenery: \(error.localizedDescription)"
             ConsoleLogger.shared.log("Error scanning Custom Scenery: \(error.localizedDescription)", category: .scenery, level: .error)
         }
+    }
+
+    /// Picks up changes other programs made to scenery_packs.ini. Every operation
+    /// that ends in `saveSceneryOrder` has to call this first and stop when it
+    /// returns false, because saving writes the whole list back.
+    @discardableResult
+    func syncScenery() -> Bool {
+        guard isSceneryListReliable else {
+            scanScenery()
+            return isSceneryListReliable
+        }
+        return adoptExternalSceneryChanges()
+    }
+
+    /// For when the app comes to the front. Unlike `syncScenery` this does not
+    /// retry a failed scan of an unchanged file, which would repeat its alert on
+    /// every activation.
+    func refreshSceneryIfChanged() {
+        _ = adoptExternalSceneryChanges()
+    }
+
+    private func adoptExternalSceneryChanges() -> Bool {
+        guard let xPlanePath = xPlanePath else { return true }
+        let iniURL = pathService.sceneryPacksIniURL(for: xPlanePath)
+
+        let onDisk: Data?
+        do {
+            onDisk = try sceneryService.readIniData(at: iniURL)
+        } catch {
+            self.lastErrorMessage = "Error reading scenery: \(error.localizedDescription)"
+            ConsoleLogger.shared.log("Error reading scenery: \(error.localizedDescription)", category: .scenery, level: .error)
+            return false
+        }
+
+        // A missing or empty file carries no order worth adopting; the list in
+        // memory is the better version.
+        guard let onDisk, onDisk != lastSeenSceneryIni, sceneryService.hasEntries(onDisk) else {
+            return isSceneryListReliable
+        }
+
+        let previous = lastSeenSceneryIni
+        scanScenery()
+        guard isSceneryListReliable else { return false }
+
+        ConsoleLogger.shared.log("Reloaded scenery_packs.ini after a change outside the launcher", category: .scenery)
+        if let previous, sceneryService.hasEntries(previous),
+           let change = sceneryService.backUpIfOrderChanged(from: previous, to: onDisk, backupFolder: sceneryBackupFolder) {
+            logSceneryOrderChange(change)
+        }
+        return true
+    }
+
+    private var sceneryBackupFolder: URL? {
+        launcherDataFolder.map { pathService.sceneryBackupFolder(in: $0) }
     }
 
     func saveSceneryOrder() {
@@ -439,8 +512,9 @@ class PluginManager {
                 scenery: scenery,
                 customSceneryFolder: customSceneryURL,
                 iniURL: iniURL,
-                backupFolder: launcherDataFolder.map { pathService.sceneryBackupFolder(in: $0) }
+                backupFolder: sceneryBackupFolder
             )
+            lastSeenSceneryIni = try sceneryService.readIniData(at: iniURL)
             if let change {
                 logSceneryOrderChange(change)
             }
@@ -453,7 +527,7 @@ class PluginManager {
 
     private func ensureSceneryListReliable(for consequence: String) -> Bool {
         guard !isSceneryListReliable else { return true }
-        let message = "The scenery list could not be read, so \(consequence). Check scenery_packs.ini and restart the launcher."
+        let message = "The scenery list could not be read, so \(consequence). Check scenery_packs.ini and try again."
         self.lastErrorMessage = message
         ConsoleLogger.shared.log(message, category: .scenery, level: .error)
         return false
@@ -534,11 +608,13 @@ class PluginManager {
     }
 
     func toggleScenery(_ item: Scenery) {
+        guard item.isToggleable, syncScenery() else { return }
         guard let index = scenery.firstIndex(where: { $0.id == item.id }) else { return }
-        guard item.isToggleable else { return }
 
         var newItem = scenery[index]
         let wasEnabled = newItem.isEnabled
+        // The sync may already have brought the state the user asked for.
+        guard wasEnabled == item.isEnabled else { return }
 
         if !wasEnabled {
             if let xPlanePath = xPlanePath, let sceneryFolder = sceneryDataFolder {
@@ -566,6 +642,7 @@ class PluginManager {
     // MARK: - Scenery Grouping & Reordering
 
     func createGroup(name: String, with items: [Scenery]) {
+        guard syncScenery() else { return }
         let result = sceneryService.createGroup(name: name, items: items, existingGroups: sceneryGroups, existingScenery: scenery)
         self.sceneryGroups = result.groups
         self.scenery = result.scenery
@@ -593,12 +670,46 @@ class PluginManager {
         }
     }
 
-    func moveScenery(from source: IndexSet, to destination: Int) {
-        scenery.move(fromOffsets: source, toOffset: destination)
+    /// Moves packs in front of `anchorId`, or to the end for `nil`. Takes ids
+    /// instead of offsets because the sync may shift every position.
+    func moveScenery(ids: Set<UUID>, before anchorId: UUID?) {
+        guard syncScenery(), let reordered = reorder(scenery, moving: ids, before: anchorId) else { return }
+        scenery = reordered
         saveSceneryOrder()
     }
 
+    /// Reorders packs within their group. The members trade places among
+    /// themselves, so packs outside the group stay where they are.
+    func moveSceneryWithinGroup(_ group: SceneryGroup, ids: Set<UUID>, before anchorId: UUID?) {
+        guard syncScenery() else { return }
+        let slots = scenery.indices.filter { group.childFolderNames.contains(scenery[$0].folderName) }
+        guard let reordered = reorder(slots.map { scenery[$0] }, moving: ids, before: anchorId) else { return }
+
+        var newScenery = scenery
+        for (slot, item) in zip(slots, reordered) {
+            newScenery[slot] = item
+        }
+        scenery = newScenery
+        saveSceneryOrder()
+    }
+
+    /// `nil` when there is nothing to move or the anchor no longer exists.
+    private func reorder(_ list: [Scenery], moving ids: Set<UUID>, before anchorId: UUID?) -> [Scenery]? {
+        let moving = list.filter { ids.contains($0.id) }
+        var result = list.filter { !ids.contains($0.id) }
+        guard !moving.isEmpty else { return nil }
+
+        var insertAt = result.count
+        if let anchorId {
+            guard let index = result.firstIndex(where: { $0.id == anchorId }) else { return nil }
+            insertAt = index
+        }
+        result.insert(contentsOf: moving, at: insertAt)
+        return result
+    }
+
     func moveSceneryToGroup(items: [Scenery], group: SceneryGroup) {
+        guard syncScenery() else { return }
         let currentMembers = scenery.filter { group.childFolderNames.contains($0.folderName) }
         let itemFolders = Set(items.map { $0.folderName })
         // Callers collect a multi-selection from a Set, so its order is random.
@@ -630,42 +741,8 @@ class PluginManager {
         }
     }
 
-    func moveSceneryToGroup(_ sceneryItem: Scenery, group: SceneryGroup) {
-        let currentMembers = scenery.filter { group.childFolderNames.contains($0.folderName) }
-        removeFromGroup(sceneryItem)
-
-        if let index = sceneryGroups.firstIndex(where: { $0.id == group.id }) {
-            sceneryGroups[index].childFolderNames.append(sceneryItem.folderName)
-
-            if let lastMember = currentMembers.last,
-               let targetIndex = scenery.firstIndex(where: { $0.id == lastMember.id }),
-               let currentIndex = scenery.firstIndex(where: { $0.id == sceneryItem.id }) {
-
-                var newScenery = scenery
-                let item = newScenery.remove(at: currentIndex)
-
-                var insertAt = targetIndex
-                if currentIndex < targetIndex {
-                    if let reFoundIndex = newScenery.firstIndex(where: { $0.id == lastMember.id }) {
-                        insertAt = reFoundIndex + 1
-                    }
-                } else {
-                    if let reFoundIndex = newScenery.firstIndex(where: { $0.id == lastMember.id }) {
-                        insertAt = reFoundIndex + 1
-                    }
-                }
-
-                insertAt = min(insertAt, newScenery.count)
-                newScenery.insert(item, at: insertAt)
-                self.scenery = newScenery
-                saveSceneryOrder()
-            } else {
-                saveSceneryOrder()
-            }
-        }
-    }
-
     func moveScenery(items: [Scenery], relativeTo target: Scenery) {
+        guard syncScenery(), scenery.contains(where: { $0.id == target.id }) else { return }
         let itemFolders = Set(items.filter { $0.id != target.id }.map { $0.folderName })
         // Callers collect a multi-selection from a Set, so its order is random.
         let validItems = scenery.filter { itemFolders.contains($0.folderName) }
@@ -688,29 +765,6 @@ class PluginManager {
             newScenery.insert(contentsOf: validItems, at: insertIndex)
             self.scenery = newScenery
             saveSceneryOrder()
-        }
-    }
-
-    func moveScenery(_ item: Scenery, relativeTo target: Scenery) {
-        guard item.id != target.id else { return }
-        removeFromGroup(item)
-
-        if let targetGroup = sceneryGroups.first(where: { $0.childFolderNames.contains(target.folderName) }),
-           let idx = sceneryGroups.firstIndex(where: { $0.id == targetGroup.id }) {
-            sceneryGroups[idx].childFolderNames.append(item.folderName)
-        }
-
-        if let _ = scenery.firstIndex(where: { $0.id == target.id }),
-           let currentIndex = scenery.firstIndex(where: { $0.id == item.id }) {
-            var newScenery = scenery
-            let movingItem = newScenery.remove(at: currentIndex)
-
-            if let newTargetIndex = newScenery.firstIndex(where: { $0.id == target.id }) {
-                let insertIndex = min(newTargetIndex + 1, newScenery.count)
-                newScenery.insert(movingItem, at: insertIndex)
-                self.scenery = newScenery
-                saveSceneryOrder()
-            }
         }
     }
 
@@ -805,7 +859,7 @@ class PluginManager {
             self.lastErrorMessage = "Cannot delete unmanaged scenery '\(item.name)'."
             return
         }
-        guard let dataFolder = sceneryDataFolder else { return }
+        guard let dataFolder = sceneryDataFolder, syncScenery() else { return }
 
         do {
             if let xPlanePath = xPlanePath {

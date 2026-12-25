@@ -152,4 +152,113 @@ final class SceneryOrderTests: XCTestCase {
         manager.saveSceneryOrder()
         XCTAssertEqual(try orderOnDisk(), external)
     }
+
+    // MARK: - Changes from outside
+
+    private var reversed: [String] { names.reversed() }
+
+    func testToggleKeepsExternalOrder() throws {
+        let item = items(["B"])[0]
+        try writeIni(reversed)
+        manager.toggleScenery(item)
+        XCTAssertEqual(try orderOnDisk(), reversed)
+        XCTAssertTrue(try String(contentsOf: iniURL, encoding: .utf8).contains("SCENERY_PACK_DISABLED Custom Scenery/B/"))
+        XCTAssertEqual(manager.scenery.filter { !$0.isEnabled }.map(\.folderName), ["B"])
+    }
+
+    func testToggleAppliesTheRequestedStateNotTheOpposite() throws {
+        let item = items(["B"])[0]
+        try String(contentsOf: iniURL, encoding: .utf8)
+            .replacingOccurrences(of: "SCENERY_PACK Custom Scenery/B/", with: "SCENERY_PACK_DISABLED Custom Scenery/B/")
+            .write(to: iniURL, atomically: true, encoding: .utf8)
+        manager.toggleScenery(item)
+        XCTAssertFalse(items(["B"])[0].isEnabled)
+    }
+
+    func testToggleGroupKeepsExternalOrder() throws {
+        let group = SceneryGroup(name: "Group", childFolderNames: ["A", "D", "H"])
+        manager.sceneryGroups = [group]
+        try writeIni(reversed)
+        manager.toggleGroup(group, isEnabled: false)
+        XCTAssertEqual(try orderOnDisk(), reversed)
+        XCTAssertEqual(manager.scenery.filter { !$0.isEnabled }.map(\.folderName), ["H", "D", "A"])
+    }
+
+    func testMoveIsAppliedToTheExternalOrder() throws {
+        let ids = Set(items(["A"]).map(\.id)), anchor = items(["G"])[0].id
+        try writeIni(reversed)
+        manager.moveScenery(ids: ids, before: anchor)
+        XCTAssertEqual(try orderOnDisk(), ["H", "A", "G", "F", "E", "D", "C", "B"])
+    }
+
+    func testMoveToTheEnd() throws {
+        manager.moveScenery(ids: Set(items(["C", "A"]).map(\.id)), before: nil)
+        XCTAssertEqual(try orderOnDisk(), ["B", "D", "E", "F", "G", "H", "A", "C"])
+    }
+
+    func testMoveWithinScatteredGroupLeavesOtherPacksInPlace() throws {
+        let group = SceneryGroup(name: "Group", childFolderNames: ["A", "D", "H"])
+        manager.sceneryGroups = [group]
+        manager.moveSceneryWithinGroup(group, ids: Set(items(["H"]).map(\.id)), before: items(["A"])[0].id)
+        XCTAssertEqual(try orderOnDisk(), ["H", "B", "C", "A", "E", "F", "G", "D"])
+    }
+
+    func testRefreshAdoptsOrderKeepsIdsAndBacksUp() throws {
+        let ids = Dictionary(uniqueKeysWithValues: manager.scenery.map { ($0.folderName, $0.id) })
+        let before = try Data(contentsOf: iniURL)
+        try writeIni(reversed)
+        manager.refreshSceneryIfChanged()
+        XCTAssertEqual(manager.scenery.map(\.folderName), reversed)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: manager.scenery.map { ($0.folderName, $0.id) }), ids)
+        XCTAssertEqual(try backups().map { try Data(contentsOf: $0) }, [before])
+
+        manager.refreshSceneryIfChanged()
+        XCTAssertEqual(backups().count, 1)
+    }
+
+    func testMissingOrEmptyIniDoesNotDiscardTheKnownOrder() throws {
+        try writeIni(reversed)
+        manager.refreshSceneryIfChanged()
+
+        try fm.removeItem(at: iniURL)
+        manager.refreshSceneryIfChanged()
+        XCTAssertEqual(manager.scenery.map(\.folderName), reversed)
+
+        try Data().write(to: iniURL)
+        manager.toggleScenery(items(["B"])[0])
+        XCTAssertEqual(try orderOnDisk(), reversed)
+    }
+
+    func testActionRecoversOnceTheFileIsReadableAgain() throws {
+        let item = items(["B"])[0]
+        try unreadable.write(to: iniURL)
+        manager.toggleScenery(item)
+        XCTAssertTrue(items(["B"])[0].isEnabled)
+
+        try writeIni(reversed)
+        manager.toggleScenery(item)
+        XCTAssertEqual(try orderOnDisk(), reversed)
+        XCTAssertFalse(items(["B"])[0].isEnabled)
+    }
+
+    func testDeleteKeepsExternalOrder() throws {
+        let pack = PathService.shared.dataFolder(.scenery, in: dataFolder).appendingPathComponent("Managed")
+        try fm.createDirectory(at: pack, withIntermediateDirectories: true)
+        manager.scanScenery()
+        let item = items(["Managed"])[0]
+        try writeIni(reversed + ["Managed"])
+        manager.deleteScenery(item)
+        XCTAssertEqual(try orderOnDisk(), reversed)
+    }
+
+    func testRescanLeavesCorrectLinksUntouched() throws {
+        let pack = PathService.shared.dataFolder(.scenery, in: dataFolder).appendingPathComponent("Managed")
+        try fm.createDirectory(at: pack, withIntermediateDirectories: true)
+        manager.scanScenery()
+        let link = iniURL.deletingLastPathComponent().appendingPathComponent("Managed").path
+        let inode = try fm.attributesOfItem(atPath: link)[.systemFileNumber] as? Int
+        manager.scanScenery()
+        XCTAssertNotNil(inode)
+        XCTAssertEqual(try fm.attributesOfItem(atPath: link)[.systemFileNumber] as? Int, inode)
+    }
 }

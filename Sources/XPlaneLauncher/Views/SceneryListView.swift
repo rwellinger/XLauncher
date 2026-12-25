@@ -102,6 +102,13 @@ struct SceneryListView: View {
             case .group(let g, _): return g.id
             }
         }
+
+        var members: [PluginManager.Scenery] {
+            switch self {
+            case .simple(let s): return [s]
+            case .group(_, let members): return members
+            }
+        }
     }
 
     var displayItems: [DisplayItem] {
@@ -138,19 +145,17 @@ struct SceneryListView: View {
     }
 
     func moveDisplayItems(from source: IndexSet, to destination: Int) {
-        var currentDisplay = displayItems
-        currentDisplay.move(fromOffsets: source, toOffset: destination)
+        let items = displayItems
+        let moving = Set(source.flatMap { items[$0].members.map(\.id) })
+        let anchor = items.firstUnmoved(from: source, atOrAfter: destination)
+        pluginManager.moveScenery(ids: moving, before: anchor?.members.first?.id)
+    }
+}
 
-        var newScenery: [PluginManager.Scenery] = []
-        for item in currentDisplay {
-             switch item {
-             case .simple(let s): newScenery.append(s)
-             case .group(_, let members): newScenery.append(contentsOf: members)
-             }
-        }
-
-        pluginManager.scenery = newScenery
-        pluginManager.saveSceneryOrder()
+private extension Array {
+    /// The element a list drop lands in front of; `nil` means the end.
+    func firstUnmoved(from source: IndexSet, atOrAfter destination: Int) -> Element? {
+        indices.first { $0 >= destination && !source.contains($0) }.map { self[$0] }
     }
 }
 
@@ -267,26 +272,11 @@ struct SceneryGroupSection: View {
     }
 
     func moveMembers(from source: IndexSet, to destination: Int) {
-        // Reorder members within the group
-        var currentMembers = members
-        currentMembers.move(fromOffsets: source, toOffset: destination)
-
-        // Reconstruct global list
-        if let firstOld = members.first,
-           let insertIndex = pluginManager.scenery.firstIndex(where: { $0.id == firstOld.id }) {
-
-             var _ = pluginManager.scenery.filter { !group.childFolderNames.contains($0.folderName) }
-
-             var allScenery = pluginManager.scenery
-             allScenery.removeAll { group.childFolderNames.contains($0.folderName) }
-
-             let safeIndex = min(insertIndex, allScenery.count)
-
-             allScenery.insert(contentsOf: currentMembers, at: safeIndex)
-
-             pluginManager.scenery = allScenery
-             pluginManager.saveSceneryOrder()
-        }
+        pluginManager.moveSceneryWithinGroup(
+            group,
+            ids: Set(source.map { members[$0].id }),
+            before: members.firstUnmoved(from: source, atOrAfter: destination)?.id
+        )
     }
 }
 

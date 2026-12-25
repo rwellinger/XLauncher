@@ -46,7 +46,8 @@ X-Plane Launcher creates symbolic links in `<X-Plane 12>/Custom Scenery/` and ma
 ### Reordering Scenery
 - Drag any scenery row up or down using its drag handle to adjust its load order.
 - The order is automatically saved and written to `scenery_packs.ini`.
-- Whenever a save changes the order, the previous file is first copied to `SceneryBackups/` in your Central Data Folder. The 20 most recent copies are kept. To restore one, quit the launcher and X-Plane and copy it back to `Custom Scenery/scenery_packs.ini`.
+- Changes made to `scenery_packs.ini` by X-Plane, an installer, or an editor are picked up when the launcher comes to the front and before every change you make, so they are not overwritten.
+- Whenever the order changes, whether in the launcher or from outside while it is running, the previous version is copied to `SceneryBackups/` in your Central Data Folder. The 20 most recent copies are kept. To restore one, quit the launcher and X-Plane and copy it back to `Custom Scenery/scenery_packs.ini`.
 - If `scenery_packs.ini` exists but cannot be read, the launcher reports an error and leaves the file untouched.
 
 ### Enabling & Disabling

@@ -76,6 +76,9 @@ struct XPlaneLauncherApp: App {
                         appUpdateManager.checkForUpdates(manual: false)
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    pluginManager.refreshSceneryIfChanged()
+                }
                 .onChange(of: pluginManager.launcherDataFolder) { _, newValue in
                     updateManager.launcherDataFolder = newValue
                     cslManager.launcherDataFolder = newValue

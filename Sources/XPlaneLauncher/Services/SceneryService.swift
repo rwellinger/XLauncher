@@ -58,12 +58,29 @@ final class SceneryService: Sendable {
     /// An existing file that cannot be read throws: treating it as empty would
     /// discard the user's whole load order on the next save.
     private func readIni(at url: URL) throws -> String? {
+        guard let data = try readIniData(at: url) else { return nil }
+        guard let content = String(data: data, encoding: .utf8) else {
+            throw AppError.custom("\(url.lastPathComponent) exists but is not valid UTF-8 text")
+        }
+        return content
+    }
+
+    /// The bytes of scenery_packs.ini, or `nil` when there is no such file.
+    func readIniData(at url: URL) throws -> Data? {
         guard entryExists(at: url) else { return nil }
         do {
-            return try String(contentsOf: url, encoding: .utf8)
+            return try Data(contentsOf: url)
         } catch {
             throw AppError.custom("\(url.lastPathComponent) exists but cannot be read (\(error.localizedDescription))")
         }
+    }
+
+    /// False for a file that is empty or cut off before its first entry, as seen
+    /// while another program is rewriting it. Undecodable data counts as content,
+    /// so that the scan gets to report it.
+    func hasEntries(_ data: Data) -> Bool {
+        guard let content = String(data: data, encoding: .utf8) else { return true }
+        return !parseEntries(content).isEmpty
     }
 
     private func parseEntries(_ content: String) -> [(line: String, folderName: String, enabled: Bool)] {
@@ -192,26 +209,35 @@ final class SceneryService: Sendable {
             throw AppError.pathNotFound(iniURL.path)
         }
 
+        // Throws for an unreadable file, which must not be overwritten.
         let previousContent = try readIni(at: iniURL)
-        let previous = previousContent.map { parseEntries($0).map(\.folderName) } ?? []
-        let current = parseEntries(content).map(\.folderName)
-        let orderChanged = previousContent != nil && previous != current
+        let change = previousContent.flatMap {
+            backUpIfOrderChanged(from: Data($0.utf8), to: Data(content.utf8), backupFolder: backupFolder)
+        }
 
-        // Only changes of the sequence are backed up. Toggling a group saves once
-        // per pack and would otherwise push every useful backup out.
+        try content.write(to: iniURL, atomically: true, encoding: .utf8)
+        return change
+    }
+
+    /// Compares two versions of scenery_packs.ini and keeps a copy of the previous
+    /// one if the sequence of entries differs. Returns `nil` when it does not.
+    ///
+    /// Only changes of the sequence are backed up. Toggling a group saves once per
+    /// pack and would otherwise push every useful backup out.
+    func backUpIfOrderChanged(from previousData: Data, to currentData: Data, backupFolder: URL?) -> OrderChange? {
+        let previous = parseEntries(String(decoding: previousData, as: UTF8.self)).map(\.folderName)
+        let current = parseEntries(String(decoding: currentData, as: UTF8.self)).map(\.folderName)
+        guard previous != current else { return nil }
+
         var backupURL: URL?
         var backupError: String?
-        if orderChanged, let backupFolder {
+        if let backupFolder {
             do {
-                backupURL = try backUpIni(at: iniURL, to: backupFolder)
+                backupURL = try writeBackup(previousData, to: backupFolder)
             } catch {
                 backupError = error.localizedDescription
             }
         }
-
-        try content.write(to: iniURL, atomically: true, encoding: .utf8)
-
-        guard orderChanged else { return nil }
         return OrderChange(previous: previous, current: current, backupURL: backupURL, backupError: backupError)
     }
 
@@ -220,7 +246,7 @@ final class SceneryService: Sendable {
     static let maxIniBackups = 20
     private static let backupPrefix = "scenery_packs-"
 
-    private func backUpIni(at iniURL: URL, to folder: URL) throws -> URL {
+    private func writeBackup(_ data: Data, to folder: URL) throws -> URL {
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
 
         let formatter = DateFormatter()
@@ -231,7 +257,7 @@ final class SceneryService: Sendable {
         if entryExists(at: target) {
             target = folder.appendingPathComponent("\(stamp)-\(UUID().uuidString).ini")
         }
-        try fileManager.copyItem(at: iniURL, to: target)
+        try data.write(to: target)
 
         // The timestamp makes the name order the chronological order.
         let backups = try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -253,6 +279,9 @@ final class SceneryService: Sendable {
         }
 
         if isSymlink(at: linkURL) {
+            // Leave a correct link alone: every scan comes through here, and X-Plane
+            // drops a pack from its order if it looks while the link is missing.
+            if (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)) == sourceURL.path { return }
             // Stale link, e.g. left behind after the central data folder moved.
             try fileManager.removeItem(at: linkURL)
         } else if entryExists(at: linkURL) {
