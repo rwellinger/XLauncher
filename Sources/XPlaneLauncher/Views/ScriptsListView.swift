@@ -25,109 +25,38 @@ import SwiftUI
 struct ScriptsListView: View {
     @Environment(PluginManager.self) var pluginManager
     @State private var showingFileImporter = false
-    @State private var selectedEnvVarId: PluginManager.ScriptEnvVar.ID?
 
     var body: some View {
-        @Bindable var pluginManager = pluginManager
-
-        VStack(spacing: 12) {
-            if pluginManager.selectedProfileId != nil {
-                HSplitView {
-                    // Profile Scripts Column
-                    GroupBox("Profile Scripts") {
-                        VStack(spacing: 0) {
-                            List {
-                                ForEach(pluginManager.activeScripts) { script in
-                                    ScriptRow(script: script)
-                                }
-                                .onDelete(perform: deleteItems)
-
-                                if pluginManager.activeScripts.isEmpty {
-                                    ContentUnavailableView {
-                                        Label("No Scripts", systemImage: "terminal")
-                                    } description: {
-                                        Text("Add shell scripts to execute when launching this profile.")
-                                    }
-                                }
-                            }
-                            .listStyle(.inset)
-                            .scrollContentBackground(.hidden)
-
-                            HStack {
-                                Button(action: { showingFileImporter = true }) {
-                                    Label("Add Script", systemImage: "plus")
-                                }
-                                Spacer()
-                            }
-                            .padding(.top, 8)
-                        }
-                        .padding(8)
-                    }
-                    .frame(minWidth: 250)
-
-                    // Profile Environment Variables Column
-                    GroupBox("Profile Environment Variables") {
-                        VStack(spacing: 0) {
-                            Table($pluginManager.activeEnvironmentVariables, selection: $selectedEnvVarId) {
-                                TableColumn("Key") { $envVar in
-                                    HStack(spacing: 6) {
-                                        if pluginManager.isEnvVarModified(envVar) {
-                                            Circle()
-                                                .fill(Color.orange)
-                                                .frame(width: 5, height: 5)
-                                                .help("Modified from saved profile")
-                                        }
-                                        TextField("Key", text: $envVar.key)
-                                            .labelsHidden()
-                                            .textFieldStyle(.plain)
-                                    }
-                                }
-                                TableColumn("Value") { $envVar in
-                                    TextField("Value", text: $envVar.value)
-                                        .labelsHidden()
-                                        .textFieldStyle(.plain)
-                                }
-                            }
-                            .scrollContentBackground(.hidden)
-                            .background(Color(NSColor.controlBackgroundColor))
-                            .border(Color(NSColor.separatorColor), width: 1)
-
-                            HStack {
-                                Button(action: {
-                                    pluginManager.addProfileEnvVar()
-                                }) {
-                                    Image(systemName: "plus")
-                                        .frame(width: 20, height: 20)
-                                }
-
-                                Button(action: {
-                                    if let selectedId = selectedEnvVarId {
-                                        pluginManager.deleteProfileEnvVar(id: selectedId)
-                                        selectedEnvVarId = nil
-                                    }
-                                }) {
-                                    Image(systemName: "minus")
-                                        .frame(width: 20, height: 20)
-                                }
-                                .disabled(selectedEnvVarId == nil)
-
-                                Spacer()
-                            }
-                            .padding(.top, 8)
-                        }
-                        .padding(8)
-                    }
-                    .frame(minWidth: 250)
+        VStack(spacing: 0) {
+            List {
+                ForEach(pluginManager.launchScripts) { script in
+                    ScriptRow(script: script)
                 }
-                .padding()
-            } else {
-                ContentUnavailableView {
-                    Label("No Profile Selected", systemImage: "person.crop.circle.badge.exclamationmark")
-                } description: {
-                    Text("Select a profile to manage scripts and environment variables.")
+                .onDelete(perform: deleteItems)
+
+                if pluginManager.launchScripts.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Scripts", systemImage: "terminal")
+                    } description: {
+                        Text("Add shell scripts to run before X-Plane starts.")
+                    }
                 }
             }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+
+            HStack {
+                Button(action: { showingFileImporter = true }) {
+                    Label("Add Script", systemImage: "plus")
+                }
+                Spacer()
+                Text("Environment variables: Settings > Script Environment")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 8)
         }
+        .padding()
         .fileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.shellScript, .plainText],
@@ -145,8 +74,8 @@ struct ScriptsListView: View {
     }
 
     func deleteItems(at offsets: IndexSet) {
-        offsets.forEach { index in
-            let script = pluginManager.activeScripts[index]
+        // Resolve first: deleting shifts the remaining indices.
+        for script in offsets.map({ pluginManager.launchScripts[$0] }) {
             pluginManager.deleteScript(script)
         }
     }
@@ -154,7 +83,7 @@ struct ScriptsListView: View {
 
 struct ScriptRow: View {
     @Environment(PluginManager.self) var pluginManager
-    let script: PluginManager.ProfileScript
+    let script: PluginManager.LaunchScript
 
     var body: some View {
         HStack {
@@ -172,22 +101,6 @@ struct ScriptRow: View {
             }
 
             Spacer()
-
-            if pluginManager.isProfileScriptModified(script) {
-                HStack(spacing: 3) {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
-                    Text("Modified")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.orange)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color.orange.opacity(0.12))
-                .clipShape(Capsule())
-            }
 
             Toggle("", isOn: Binding(
                 get: { script.isEnabled },

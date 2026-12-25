@@ -41,7 +41,7 @@ their subdirectory.
 
 ## Symlink Mappings
 
-When a profile is activated, X-Plane Launcher creates symbolic links inside the corresponding X-Plane 12 directories:
+When an add-on is enabled, X-Plane Launcher creates symbolic links inside the corresponding X-Plane 12 directories:
 
 | Category | Source Path in Central Folder | Target Path in X-Plane 12 |
 | :--- | :--- | :--- |
@@ -85,10 +85,12 @@ Preferences are saved in macOS `UserDefaults`:
 | :--- | :--- | :--- |
 | `XPlanePath` | String | Path to the X-Plane 12 folder |
 | `LauncherDataFolder` | String | Path to the custom Central Data Folder |
-| `PluginProfiles` | Data (JSON) | Saved profiles |
-| `SelectedProfileId` | String (UUID) | ID of the currently selected profile |
+| `LaunchScripts` | Data (JSON) | Pre-launch scripts and whether each is enabled |
 | `SceneryGroups` | Data (JSON) | Scenery group definitions |
-| `ScriptEnvVars` | Data (JSON) | Global pre-launch script environment variables |
+| `ScriptEnvVars` | Data (JSON) | Pre-launch script environment variables |
 | `EnableCSLSupport` | Boolean | Whether CSL support is enabled |
 | `EnableCSLXP12Lights` | Boolean | Whether XP12 parameterized lighting is enabled |
 | `HasCompletedWelcome` | Boolean | Whether the initial welcome assistant was completed |
+
+`PluginProfiles` and `SelectedProfileId` may still be present from versions that had profiles.
+They are read once to carry over launch scripts and are otherwise unused.

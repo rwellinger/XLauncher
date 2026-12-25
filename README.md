@@ -12,19 +12,18 @@
 
 A native macOS manager and launcher for X-Plane 12.
 
-X-Plane Launcher lets you organize your add-ons in a central folder, create distinct profiles (e.g. VATSIM, airliner, general aviation), reorder scenery, keep add-ons updated, and launch X-Plane with the exact configuration you need.
+X-Plane Launcher lets you organize your add-ons in a central folder, enable only what you need, reorder scenery, keep add-ons updated, and launch X-Plane with the exact configuration you need.
 
 ## Features
 
-- **Profiles**: Save and switch configurations across aircraft, plugins, scenery packs, and FlyWithLua scripts.
 - **Clean symlink management**: Keep your X-Plane directory tidy. Add-ons stay in a central folder and are symlinked into X-Plane on demand.
 - **Aircraft grouping**: Organize your fleet in subfolders (e.g. `Aircraft/Heli/AW109SP`). Each aircraft is still enabled and disabled individually, and the grouping is mirrored into your X-Plane installation.
 - **Scenery pack ordering & grouping**: Reorder `scenery_packs.ini` with drag-and-drop, enable or disable packs without deleting files, and organize scenery into groups.
-- **Smart add-on installer & deletion**: Drag and drop `.zip` archives, folders, or `.lua` scripts to install add-ons, or delete them directly from the UI with automated profile cleanup and unlinking.
+- **Smart add-on installer & deletion**: Drag and drop `.zip` archives, folders, or `.lua` scripts to install add-ons, or delete them directly from the UI with automated unlinking.
 - **Add-on updates**: Check and install updates for add-ons supported by SkunkCrafts Updater or X-Updater directly from the UI.
 - **Navigation data updates**: Download and update AIRAC cycles directly from Navigraph for X-Plane 12 and supported aircrafts.
 - **CSL packages & lights**: Manage CSL model matching packages, apply lighting intensity presets (high/medium/low), or restore original lights.
-- **Pre-launch scripts**: Run custom shell scripts with profile-specific environment variables before starting X-Plane (e.g. setting up Hoppie ACARS).
+- **Pre-launch scripts**: Run custom shell scripts with your own environment variables before starting X-Plane (e.g. setting up Hoppie ACARS).
 
 ## Requirements
 
@@ -77,7 +76,7 @@ Aircraft/
     └── EC135/
 ```
 
-When applying a profile, the launcher creates symlinks in:
+Enabled add-ons are symlinked into:
 - `<X-Plane 12>/Aircraft`
 - `<X-Plane 12>/Resources/plugins`
 - `<X-Plane 12>/Custom Scenery`
@@ -85,11 +84,7 @@ When applying a profile, the launcher creates symlinks in:
 
 ## Scripting
 
-You can attach shell scripts to profiles to run before X-Plane launches.
-
-- `XLAUNCHER_PROFILE` is automatically set to the active profile name.
-- Global environment variables can be configured in **Settings**.
-- Per-profile environment variables can be configured in the **Profile Scripts** tab.
+Shell scripts added in the **Launch Scripts** tab run before X-Plane launches. Their environment variables are configured in **Settings**.
 
 An example script is available in [examples/hoppie.sh](examples/hoppie.sh).
 

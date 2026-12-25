@@ -47,7 +47,7 @@ fi
 HAS_SECTIONS=false
 
 # 1. Features
-FEATS=$(echo "$RAW_LOGS" | grep -iE "^feat(\([^)]+\))?:" || true)
+FEATS=$(echo "$RAW_LOGS" | grep -iE "^feat(\([^)]+\))?!?:" || true)
 if [ -n "$FEATS" ]; then
     echo "### Features" >> "$OUTPUT_FILE"
     echo "" >> "$OUTPUT_FILE"
@@ -57,7 +57,7 @@ if [ -n "$FEATS" ]; then
 fi
 
 # 2. Bug Fixes
-FIXES=$(echo "$RAW_LOGS" | grep -iE "^fix(\([^)]+\))?:" || true)
+FIXES=$(echo "$RAW_LOGS" | grep -iE "^fix(\([^)]+\))?!?:" || true)
 if [ -n "$FIXES" ]; then
     echo "### Bug Fixes" >> "$OUTPUT_FILE"
     echo "" >> "$OUTPUT_FILE"
@@ -67,7 +67,7 @@ if [ -n "$FIXES" ]; then
 fi
 
 # 3. Documentation
-DOCS=$(echo "$RAW_LOGS" | grep -iE "^docs?(\([^)]+\))?:" || true)
+DOCS=$(echo "$RAW_LOGS" | grep -iE "^docs?(\([^)]+\))?!?:" || true)
 if [ -n "$DOCS" ]; then
     echo "### Documentation" >> "$OUTPUT_FILE"
     echo "" >> "$OUTPUT_FILE"
@@ -77,7 +77,7 @@ if [ -n "$DOCS" ]; then
 fi
 
 # 4. Chores
-CHORES=$(echo "$RAW_LOGS" | grep -iE "^chore(\([^)]+\))?:" || true)
+CHORES=$(echo "$RAW_LOGS" | grep -iE "^chore(\([^)]+\))?!?:" || true)
 if [ -n "$CHORES" ]; then
     echo "### Chores" >> "$OUTPUT_FILE"
     echo "" >> "$OUTPUT_FILE"
@@ -87,7 +87,7 @@ if [ -n "$CHORES" ]; then
 fi
 
 # 5. Other Changes
-OTHERS=$(echo "$RAW_LOGS" | grep -ivE "^(feat|fix|docs?|chore)(\([^)]+\))?:" || true)
+OTHERS=$(echo "$RAW_LOGS" | grep -ivE "^(feat|fix|docs?|chore)(\([^)]+\))?!?:" || true)
 if [ -n "$OTHERS" ]; then
     echo "### Other Changes" >> "$OUTPUT_FILE"
     echo "" >> "$OUTPUT_FILE"

@@ -81,5 +81,5 @@ git pull
 ./package.sh
 ```
 
-Your settings, profiles, and add-ons live outside the application bundle and are not
+Your settings and add-ons live outside the application bundle and are not
 affected by rebuilding.

@@ -48,7 +48,7 @@ struct ContentView: View {
         case plugins = "Plugins"
         case scenery = "Scenery"
         case luaScripts = "Lua Scripts"
-        case scripts = "Profile Scripts"
+        case scripts = "Launch Scripts"
         case addonUpdates = "Add-ons"
         case csl = "CSL Models"
         case navdata = "Navigation Data"
@@ -91,10 +91,6 @@ struct ContentView: View {
 
         static var systemCategories: [NavigationCategory] {
             [.settings]
-        }
-
-        var isAddonCategory: Bool {
-            self == .aircraft || self == .plugins || self == .scenery || self == .luaScripts || self == .scripts
         }
     }
 
@@ -244,13 +240,6 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
         } detail: {
             VStack(spacing: 0) {
-                // Header Profile Bar (Only shown for Add-ons categories)
-                if let category = selectedCategory, category.isAddonCategory {
-                    ProfileSelectorView()
-
-                    Divider()
-                }
-
                 // Active Category View
                 Group {
                     switch selectedCategory {

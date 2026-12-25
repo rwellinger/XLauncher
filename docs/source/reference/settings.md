@@ -71,6 +71,5 @@ Update by pulling the repository and running `./package.sh` again — see
 
 ## Script Environment
 
-- **Global Environment Variables**: Key-value pairs passed to pre-launch scripts across all profiles.
+- **Environment Variables**: Key-value pairs passed to all pre-launch scripts.
 - **Add / Remove**: Use the `+` and `-` buttons below the table to add or remove variable entries.
-- **Profile Overrides**: Variables defined in a profile's **Profile Scripts** tab override global variables with the same key name.

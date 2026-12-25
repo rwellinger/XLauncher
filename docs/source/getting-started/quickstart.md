@@ -1,6 +1,6 @@
 # Quickstart
 
-This guide covers initial setup and creating your first profile.
+This guide covers initial setup and choosing which add-ons X-Plane loads.
 
 ---
 
@@ -48,23 +48,19 @@ When you enable items in X-Plane Launcher, symlinks are created in your X-Plane 
 
 ---
 
-## Creating a Profile
+## Choosing Add-ons
 
-1. Click the **Profile** dropdown at the top of the window and select **New Profile...** (or click `+`).
-2. Enter a name (for example, `Airliner` or `VATSIM`).
-3. Select the items you want active for this profile:
-   - In **Aircraft**, enable the aircraft you plan to fly.
-   - In **Plugins**, enable relevant plugins.
-   - In **Scenery**, enable and organize your scenery packs.
-   - In **Lua Scripts**, toggle your FlyWithLua scripts.
-4. Click **Save** if the modified indicator appears.
+- In **Aircraft**, enable the aircraft you plan to fly.
+- In **Plugins**, enable relevant plugins.
+- In **Scenery**, enable and organize your scenery packs.
+- In **Lua Scripts**, toggle your FlyWithLua scripts.
+
+Every change is applied immediately; there is nothing to save.
 
 ---
 
 ## Launching X-Plane
 
 Click **Launch X-Plane** at the bottom of the window:
-- Any pre-launch scripts attached to the active profile run first.
-- Symlinks in your X-Plane directory are updated to match your profile.
-- `scenery_packs.ini` is updated with your scenery order and enabled state.
+- Any enabled [pre-launch scripts](../user-guide/pre-launch-scripts.md) are started first.
 - `X-Plane.app` starts, and the launcher exits.

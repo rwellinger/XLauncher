@@ -77,5 +77,5 @@ If you use multi-folder scenery packages (such as SimHeaven regional sets), you 
 
 Managed scenery packs (located in your Central Data Folder) can be deleted from the UI:
 - Right-click any managed scenery row and choose **Delete Add-on...**.
-- Confirming the deletion removes the scenery folder from your Central Data Folder, unlinks it from `Custom Scenery/`, updates `scenery_packs.ini`, and cleans up any scenery groups and profiles.
+- Confirming the deletion removes the scenery folder from your Central Data Folder, unlinks it from `Custom Scenery/`, updates `scenery_packs.ini`, and cleans up any scenery groups.
 - Unmanaged scenery residing directly in X-Plane's `Custom Scenery` directory is protected and cannot be deleted by the launcher.

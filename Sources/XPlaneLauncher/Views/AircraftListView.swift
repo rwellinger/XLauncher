@@ -92,7 +92,7 @@ struct AircraftListView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: { item in
-            Text("Are you sure you want to delete '\(item.name)'?\n\nThis will permanently delete the files from your Central Data Folder ('Aircraft/\(item.folderName)'), unlink it from X-Plane, and remove it from all profiles.\n\nThis action cannot be undone.")
+            Text("Are you sure you want to delete '\(item.name)'?\n\nThis will permanently delete the files from your Central Data Folder ('Aircraft/\(item.folderName)') and unlink it from X-Plane.\n\nThis action cannot be undone.")
         }
     }
 }
@@ -121,22 +121,6 @@ struct AircraftRow: View {
             }
 
             Spacer()
-
-            if pluginManager.isAircraftModified(aircraft) {
-                HStack(spacing: 3) {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
-                    Text("Modified")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.orange)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color.orange.opacity(0.12))
-                .clipShape(Capsule())
-            }
 
             Text(aircraft.isEnabled ? "Enabled" : "Disabled")
                 .font(.caption2)

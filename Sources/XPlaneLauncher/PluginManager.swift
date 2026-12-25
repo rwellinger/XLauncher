@@ -33,20 +33,18 @@ class PluginManager {
     typealias LuaScript = XPlaneLauncher.LuaScript
     typealias Scenery = XPlaneLauncher.Scenery
     typealias SceneryGroup = XPlaneLauncher.SceneryGroup
-    typealias PluginProfile = XPlaneLauncher.PluginProfile
-    typealias ProfileScript = XPlaneLauncher.ProfileScript
+    typealias LaunchScript = XPlaneLauncher.LaunchScript
     typealias ScriptEnvVar = XPlaneLauncher.ScriptEnvVar
 
     // Injected / shared domain services
     private let pathService = PathService.shared
     private let symlinkService = SymlinkService.shared
     private let sceneryService = SceneryService.shared
-    private let profileService = ProfileService.shared
+    private let settingsStore = LauncherSettingsStore.shared
     private let launchService = LaunchService.shared
 
     private let defaults = UserDefaults.standard
     private var isLoading = true
-    private var isRestoringState = false
 
     // MARK: - Paths
 
@@ -139,7 +137,7 @@ class PluginManager {
     var plugins: [Plugin] = []
     var scenery: [Scenery] = []
     /// False after a failed scan: `scenery` then does not reflect what is on disk
-    /// and must be written neither to scenery_packs.ini nor into a profile.
+    /// and must not be written to scenery_packs.ini.
     private var isSceneryListReliable = true
     var aircraft: [Aircraft] = []
     var luaScripts: [LuaScript] = []
@@ -176,131 +174,14 @@ class PluginManager {
         }
     }
 
-    var profiles: [PluginProfile] = []
-    var activeScripts: [ProfileScript] = []
-    var activeEnvironmentVariables: [ScriptEnvVar] = []
-    var lastErrorMessage: String? = nil
-
-    var selectedProfileId: UUID? {
+    /// Shell scripts run before X-Plane starts.
+    var launchScripts: [LaunchScript] = [] {
         didSet {
-            if let id = selectedProfileId {
-                defaults.set(id.uuidString, forKey: .selectedProfileId)
-                if let profile = profiles.first(where: { $0.id == id }) {
-                    if !isRestoringState {
-                        applyProfile(profile)
-                    }
-                }
-            } else {
-                defaults.removeObject(forKey: .selectedProfileId)
-            }
+            guard !isLoading else { return }
+            settingsStore.saveLaunchScripts(launchScripts)
         }
     }
-
-    var selectedProfile: PluginProfile? {
-        guard let id = selectedProfileId else { return nil }
-        return profiles.first(where: { $0.id == id })
-    }
-
-    func isPluginModified(_ plugin: Plugin) -> Bool {
-        guard let profile = selectedProfile else { return false }
-        let profileEnabled = profile.pluginFolderNames.contains(plugin.folderName)
-        return plugin.isEnabled != profileEnabled
-    }
-
-    func isSceneryModified(_ item: Scenery) -> Bool {
-        guard let profile = selectedProfile else { return false }
-        let profileEnabled = profile.sceneryFolderNames.contains(item.folderName)
-        return item.isEnabled != profileEnabled
-    }
-
-    func isAircraftModified(_ item: Aircraft) -> Bool {
-        guard let profile = selectedProfile else { return false }
-        let profileEnabled = profile.aircraftFolderNames.contains(item.folderName)
-        return item.isEnabled != profileEnabled
-    }
-
-    func isLuaScriptModified(_ item: LuaScript) -> Bool {
-        guard let profile = selectedProfile else { return false }
-        let profileEnabled = profile.luaScriptFolderNames.contains(item.folderName)
-        return item.isEnabled != profileEnabled
-    }
-
-    func isProfileScriptModified(_ item: ProfileScript) -> Bool {
-        guard let profile = selectedProfile else { return false }
-        guard let saved = profile.scripts.first(where: { $0.id == item.id || $0.path == item.path }) else {
-            return true
-        }
-        return item.isEnabled != saved.isEnabled
-    }
-
-    func isEnvVarModified(_ item: ScriptEnvVar) -> Bool {
-        guard let profile = selectedProfile else { return false }
-        guard let saved = profile.environmentVariables.first(where: { $0.id == item.id }) else {
-            return true
-        }
-        return item.key != saved.key || item.value != saved.value
-    }
-
-    var isCurrentProfileModified: Bool {
-        guard let selectedProfileId = selectedProfileId,
-              let profile = profiles.first(where: { $0.id == selectedProfileId }) else {
-            return false
-        }
-
-        let currentEnabledPlugins = Set(plugins.filter { $0.isEnabled }.map { $0.folderName })
-        let profileEnabledPlugins = Set(profile.pluginFolderNames)
-
-        let currentEnabledScenery = Set(scenery.filter { $0.isEnabled }.map { $0.folderName })
-        let profileEnabledScenery = Set(profile.sceneryFolderNames)
-
-        let currentEnabledAircraft = Set(aircraft.filter { $0.isEnabled }.map { $0.folderName })
-        let profileEnabledAircraft = Set(profile.aircraftFolderNames)
-
-        let currentEnabledLua = Set(luaScripts.filter { $0.isEnabled }.map { $0.folderName })
-        let profileEnabledLua = Set(profile.luaScriptFolderNames)
-
-        let currentScripts = Set(activeScripts)
-        let profileScripts = Set(profile.scripts)
-
-        let currentEnvVars = Set(activeEnvironmentVariables)
-        let profileEnvVars = Set(profile.environmentVariables)
-
-        return currentEnabledPlugins != profileEnabledPlugins
-            || currentEnabledScenery != profileEnabledScenery
-            || currentEnabledAircraft != profileEnabledAircraft
-            || currentEnabledLua != profileEnabledLua
-            || currentScripts != profileScripts
-            || currentEnvVars != profileEnvVars
-    }
-
-    func logProfileStartupState() {
-        guard let profile = selectedProfile else { return }
-
-        if isCurrentProfileModified {
-            ConsoleLogger.shared.log("Profile '\(profile.name)' has unsaved modifications on startup:", category: .profiles)
-            for p in plugins where isPluginModified(p) {
-                ConsoleLogger.shared.log("  - Plugin '\(p.name)': \(p.isEnabled ? "enabled" : "disabled") (saved: \(p.isEnabled ? "disabled" : "enabled"))", category: .profiles)
-            }
-            for s in scenery where isSceneryModified(s) {
-                ConsoleLogger.shared.log("  - Scenery '\(s.name)': \(s.isEnabled ? "enabled" : "disabled") (saved: \(s.isEnabled ? "disabled" : "enabled"))", category: .profiles)
-            }
-            for a in aircraft where isAircraftModified(a) {
-                ConsoleLogger.shared.log("  - Aircraft '\(a.name)': \(a.isEnabled ? "enabled" : "disabled") (saved: \(a.isEnabled ? "disabled" : "enabled"))", category: .profiles)
-            }
-            for l in luaScripts where isLuaScriptModified(l) {
-                ConsoleLogger.shared.log("  - Lua Script '\(l.name)': \(l.isEnabled ? "enabled" : "disabled") (saved: \(l.isEnabled ? "disabled" : "enabled"))", category: .profiles)
-            }
-            for sc in activeScripts where isProfileScriptModified(sc) {
-                let scriptName = URL(fileURLWithPath: sc.path).lastPathComponent
-                ConsoleLogger.shared.log("  - Script '\(scriptName)': modified", category: .profiles)
-            }
-            for ev in activeEnvironmentVariables where isEnvVarModified(ev) {
-                ConsoleLogger.shared.log("  - Env Var '\(ev.key)': modified", category: .profiles)
-            }
-        } else {
-            ConsoleLogger.shared.log("Profile '\(profile.name)' active (clean)", category: .profiles)
-        }
-    }
+    var lastErrorMessage: String? = nil
 
     // MARK: - Initialization
 
@@ -318,32 +199,10 @@ class PluginManager {
 
         ensureLauncherDataDirectories()
 
-        // Load profiles & migrate legacy shellScriptPath if present
-        var loadedProfiles = profileService.loadProfiles()
-        for i in 0..<loadedProfiles.count {
-            if loadedProfiles[i].scripts.isEmpty,
-               let oldScript = loadedProfiles[i].shellScriptPath, !oldScript.isEmpty {
-                let newScript = ProfileScript(path: oldScript, isEnabled: true)
-                loadedProfiles[i].scripts.append(newScript)
-            }
-        }
-        self.profiles = loadedProfiles
-
         if let savedPath = defaults.string(forKey: .xPlanePath) {
             let url = URL(fileURLWithPath: savedPath)
             if pathService.isDirectory(at: url) {
                 self.xPlanePath = url
-
-                if let savedIdString = defaults.string(forKey: .selectedProfileId),
-                   let savedId = UUID(uuidString: savedIdString) {
-                    isRestoringState = true
-                    self.selectedProfileId = savedId
-                    if let profile = profiles.first(where: { $0.id == savedId }) {
-                        self.activeScripts = profile.scripts
-                        self.activeEnvironmentVariables = profile.environmentVariables
-                    }
-                    isRestoringState = false
-                }
             }
         }
 
@@ -358,14 +217,20 @@ class PluginManager {
             self.expandedAircraftGroups = Set(saved)
         }
 
-        self.scriptEnvironment = profileService.loadScriptEnvironment()
-        self.sceneryGroups = profileService.loadSceneryGroups()
+        // Has to run before the two loads below: it fills both on the first start
+        // after an update from a version that had profiles.
+        do {
+            try settingsStore.migrateLegacyProfiles()
+        } catch {
+            ConsoleLogger.shared.log("Could not read launch scripts from the old profiles: \(error.localizedDescription)", category: .launch, level: .error)
+        }
+        self.launchScripts = settingsStore.loadLaunchScripts()
+        self.scriptEnvironment = settingsStore.loadScriptEnvironment()
+        self.sceneryGroups = settingsStore.loadSceneryGroups()
         self.enableCSLSupport = defaults.bool(forKey: .enableCSLSupport)
         self.enableCSLXP12Lights = defaults.bool(forKey: .enableCSLXP12Lights)
         self.enableNavdataSupport = defaults.bool(forKey: .enableNavdataSupport)
         self.hasCompletedWelcome = defaults.bool(forKey: .hasCompletedWelcome)
-
-        logProfileStartupState()
 
         isLoading = false
     }
@@ -389,11 +254,11 @@ class PluginManager {
     }
 
     func saveScriptEnvironment() {
-        profileService.saveScriptEnvironment(scriptEnvironment)
+        settingsStore.saveScriptEnvironment(scriptEnvironment)
     }
 
     func saveSceneryGroups() {
-        profileService.saveSceneryGroups(sceneryGroups)
+        settingsStore.saveSceneryGroups(sceneryGroups)
     }
 
     // MARK: - Link Repair
@@ -436,13 +301,11 @@ class PluginManager {
     // MARK: - Migration
 
     /// Aircraft inside a grouping folder used to be managed as a single add-on
-    /// named after the group. They are now managed individually, so profiles
-    /// that stored the group name and installations that link the whole group
-    /// have to be carried over — otherwise the user's selection silently
-    /// disappears.
+    /// named after the group. They are now managed individually, so installations
+    /// that link the whole group have to be carried over.
     ///
-    /// Idempotent: once migrated there is no group name left to match and no
-    /// group symlink left to replace, so a later launch finds nothing to do.
+    /// Idempotent: once migrated there is no group symlink left to replace, so a
+    /// later launch finds nothing to do.
     private func migrateGroupedAircraft() {
         let groups = Dictionary(grouping: aircraft.compactMap { item -> (String, String)? in
             guard let group = item.groupName else { return nil }
@@ -451,40 +314,7 @@ class PluginManager {
 
         guard !groups.isEmpty else { return }
 
-        migrateProfiles(groups: groups)
         migrateGroupSymlinks(groups: groups)
-    }
-
-    private func migrateProfiles(groups: [String: [String]]) {
-        let knownFolderNames = Set(aircraft.map(\.folderName))
-        var didChangeAny = false
-
-        for index in profiles.indices {
-            var expanded: [String] = []
-            var didChange = false
-
-            for entry in profiles[index].aircraftFolderNames {
-                if knownFolderNames.contains(entry) {
-                    expanded.append(entry)
-                } else if let members = groups[entry] {
-                    expanded.append(contentsOf: members)
-                    didChange = true
-                } else {
-                    // Neither an add-on nor a group: an add-on that is merely
-                    // absent right now must not be dropped from the profile.
-                    expanded.append(entry)
-                }
-            }
-
-            if didChange {
-                profiles[index].aircraftFolderNames = expanded
-                didChangeAny = true
-            }
-        }
-
-        if didChangeAny {
-            profileService.saveProfiles(profiles)
-        }
     }
 
     /// Replaces a symlink pointing at a whole grouping folder with a real folder
@@ -652,14 +482,6 @@ class PluginManager {
             if let index = plugins.firstIndex(where: { $0.id == plugin.id }) {
                 plugins[index].isEnabled = newEnabled
                 ConsoleLogger.shared.log("\(newEnabled ? "Enabled" : "Disabled") plugin '\(plugin.name)'", category: .plugins)
-
-                if let profile = selectedProfile {
-                    if isPluginModified(plugins[index]) {
-                        ConsoleLogger.shared.log("Profile '\(profile.name)': plugin '\(plugin.name)' is now \(newEnabled ? "enabled" : "disabled") (differs from saved profile)", category: .profiles)
-                    } else {
-                        ConsoleLogger.shared.log("Profile '\(profile.name)': plugin '\(plugin.name)' restored to saved profile state", category: .profiles)
-                    }
-                }
             }
         } catch {
             self.lastErrorMessage = "Failed to \(plugin.isEnabled ? "disable" : "enable") plugin '\(plugin.name)': \(error.localizedDescription)"
@@ -679,14 +501,6 @@ class PluginManager {
             if let index = aircraft.firstIndex(where: { $0.id == item.id }) {
                 aircraft[index].isEnabled = newEnabled
                 ConsoleLogger.shared.log("\(newEnabled ? "Enabled" : "Disabled") aircraft '\(item.name)'", category: .aircraft)
-
-                if let profile = selectedProfile {
-                    if isAircraftModified(aircraft[index]) {
-                        ConsoleLogger.shared.log("Profile '\(profile.name)': aircraft '\(item.name)' is now \(newEnabled ? "enabled" : "disabled") (differs from saved profile)", category: .profiles)
-                    } else {
-                        ConsoleLogger.shared.log("Profile '\(profile.name)': aircraft '\(item.name)' restored to saved profile state", category: .profiles)
-                    }
-                }
             }
         } catch {
             self.lastErrorMessage = "Failed to \(item.isEnabled ? "disable" : "enable") aircraft '\(item.name)': \(error.localizedDescription)"
@@ -712,14 +526,6 @@ class PluginManager {
             if let index = luaScripts.firstIndex(where: { $0.id == item.id }) {
                 luaScripts[index].isEnabled = newEnabled
                 ConsoleLogger.shared.log("\(newEnabled ? "Enabled" : "Disabled") Lua script '\(item.name)'", category: .lua)
-
-                if let profile = selectedProfile {
-                    if isLuaScriptModified(luaScripts[index]) {
-                        ConsoleLogger.shared.log("Profile '\(profile.name)': Lua script '\(item.name)' is now \(newEnabled ? "enabled" : "disabled") (differs from saved profile)", category: .profiles)
-                    } else {
-                        ConsoleLogger.shared.log("Profile '\(profile.name)': Lua script '\(item.name)' restored to saved profile state", category: .profiles)
-                    }
-                }
             }
         } catch {
             self.lastErrorMessage = "Failed to \(item.isEnabled ? "disable" : "enable") Lua script '\(item.name)': \(error.localizedDescription)"
@@ -755,14 +561,6 @@ class PluginManager {
 
         scenery[index] = newItem
         saveSceneryOrder()
-
-        if let profile = selectedProfile {
-            if isSceneryModified(newItem) {
-                ConsoleLogger.shared.log("Profile '\(profile.name)': scenery '\(newItem.name)' is now \(newItem.isEnabled ? "enabled" : "disabled") (differs from saved profile)", category: .profiles)
-            } else {
-                ConsoleLogger.shared.log("Profile '\(profile.name)': scenery '\(newItem.name)' restored to saved profile state", category: .profiles)
-            }
-        }
     }
 
     // MARK: - Scenery Grouping & Reordering
@@ -924,149 +722,7 @@ class PluginManager {
         }
     }
 
-    // MARK: - Profiles
-
-    func saveProfile(name: String) {
-        guard ensureSceneryListReliable(for: "the profile was not saved") else { return }
-        let enabledPlugins = plugins.filter { $0.isEnabled }.map { $0.folderName }
-        let enabledScenery = scenery.filter { $0.isEnabled }.map { $0.folderName }
-        let enabledAircraft = aircraft.filter { $0.isEnabled }.map { $0.folderName }
-        let enabledLua = luaScripts.filter { $0.isEnabled }.map { $0.folderName }
-
-        let newProfile = PluginProfile(
-            name: name,
-            pluginFolderNames: enabledPlugins,
-            sceneryFolderNames: enabledScenery,
-            aircraftFolderNames: enabledAircraft,
-            luaScriptFolderNames: enabledLua,
-            scripts: activeScripts,
-            environmentVariables: activeEnvironmentVariables
-        )
-        profiles.append(newProfile)
-        profileService.saveProfiles(profiles)
-        selectedProfileId = newProfile.id
-        ConsoleLogger.shared.log("Saved new profile '\(name)'", category: .profiles)
-    }
-
-    func updateProfile(_ profile: PluginProfile) {
-        guard ensureSceneryListReliable(for: "the profile was not updated") else { return }
-        let enabledPlugins = plugins.filter { $0.isEnabled }.map { $0.folderName }
-        let enabledScenery = scenery.filter { $0.isEnabled }.map { $0.folderName }
-        let enabledAircraft = aircraft.filter { $0.isEnabled }.map { $0.folderName }
-        let enabledLua = luaScripts.filter { $0.isEnabled }.map { $0.folderName }
-
-        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
-            profiles[index] = PluginProfile(
-                id: profile.id,
-                name: profile.name,
-                pluginFolderNames: enabledPlugins,
-                sceneryFolderNames: enabledScenery,
-                aircraftFolderNames: enabledAircraft,
-                luaScriptFolderNames: enabledLua,
-                scripts: activeScripts,
-                environmentVariables: activeEnvironmentVariables
-            )
-            profileService.saveProfiles(profiles)
-            ConsoleLogger.shared.log("Updated profile '\(profile.name)'", category: .profiles)
-        }
-    }
-
-    func deleteProfile(_ profile: PluginProfile) {
-        profiles.removeAll { $0.id == profile.id }
-        if selectedProfileId == profile.id {
-            selectedProfileId = profiles.first?.id
-            if let first = profiles.first {
-                applyProfile(first)
-            }
-        }
-        profileService.saveProfiles(profiles)
-        ConsoleLogger.shared.log("Deleted profile '\(profile.name)'", category: .profiles)
-    }
-
-    func renameProfile(_ profile: PluginProfile, to newName: String) {
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
-
-        profiles[index].name = trimmed
-        profileService.saveProfiles(profiles)
-    }
-
-    func duplicateProfile(_ profile: PluginProfile) {
-        let copy = profileService.duplicateProfile(profile)
-        profiles.append(copy)
-        profileService.saveProfiles(profiles)
-        selectedProfileId = copy.id
-        applyProfile(copy)
-        ConsoleLogger.shared.log("Duplicated profile '\(profile.name)' as '\(copy.name)'", category: .profiles)
-    }
-
-    private func applyProfile(_ profile: PluginProfile) {
-        ConsoleLogger.shared.log("Applying profile '\(profile.name)'", category: .profiles)
-        for index in plugins.indices {
-            let shouldBeEnabled = profile.pluginFolderNames.contains(plugins[index].folderName)
-            if plugins[index].isEnabled != shouldBeEnabled {
-                togglePlugin(plugins[index])
-            }
-        }
-
-        for index in scenery.indices {
-            let shouldBeEnabled = profile.sceneryFolderNames.contains(scenery[index].folderName)
-            if scenery[index].isEnabled != shouldBeEnabled {
-                toggleScenery(scenery[index])
-            }
-        }
-
-        for index in aircraft.indices {
-            let shouldBeEnabled = profile.aircraftFolderNames.contains(aircraft[index].folderName)
-            if aircraft[index].isEnabled != shouldBeEnabled {
-                toggleAircraft(aircraft[index])
-            }
-        }
-
-        for index in luaScripts.indices {
-            let shouldBeEnabled = profile.luaScriptFolderNames.contains(luaScripts[index].folderName)
-            if luaScripts[index].isEnabled != shouldBeEnabled {
-                toggleLuaScript(luaScripts[index])
-            }
-        }
-
-        self.activeScripts = profile.scripts
-        self.activeEnvironmentVariables = profile.environmentVariables
-    }
-
     // MARK: - Add-on Deletion
-
-    private func removeAddonFromAllProfiles(folderName: String, category: AddonCategory) {
-        var modified = false
-        for i in 0..<profiles.count {
-            switch category {
-            case .plugins:
-                if profiles[i].pluginFolderNames.contains(folderName) {
-                    profiles[i].pluginFolderNames.removeAll { $0 == folderName }
-                    modified = true
-                }
-            case .aircraft:
-                if profiles[i].aircraftFolderNames.contains(folderName) {
-                    profiles[i].aircraftFolderNames.removeAll { $0 == folderName }
-                    modified = true
-                }
-            case .scenery:
-                if profiles[i].sceneryFolderNames.contains(folderName) {
-                    profiles[i].sceneryFolderNames.removeAll { $0 == folderName }
-                    modified = true
-                }
-            case .luaScripts:
-                if profiles[i].luaScriptFolderNames.contains(folderName) {
-                    profiles[i].luaScriptFolderNames.removeAll { $0 == folderName }
-                    modified = true
-                }
-            }
-        }
-        if modified {
-            profileService.saveProfiles(profiles)
-        }
-    }
 
     func deletePlugin(_ plugin: Plugin) {
         guard let dataFolder = pluginsDataFolder else { return }
@@ -1082,7 +738,6 @@ class PluginManager {
                 try FileManager.default.removeItem(at: sourceURL)
             }
 
-            removeAddonFromAllProfiles(folderName: plugin.folderName, category: .plugins)
             scanPlugins()
             ConsoleLogger.shared.log("Deleted plugin '\(plugin.name)'", category: .plugins)
         } catch {
@@ -1116,7 +771,6 @@ class PluginManager {
                 try? FileManager.default.removeItem(at: groupURL)
             }
 
-            removeAddonFromAllProfiles(folderName: item.folderName, category: .aircraft)
             scanAircraft()
             ConsoleLogger.shared.log("Deleted aircraft '\(item.name)'", category: .aircraft)
         } catch {
@@ -1138,7 +792,6 @@ class PluginManager {
                 try FileManager.default.removeItem(at: sourceURL)
             }
 
-            removeAddonFromAllProfiles(folderName: item.folderName, category: .luaScripts)
             scanLuaScripts()
             ConsoleLogger.shared.log("Deleted Lua script '\(item.name)'", category: .lua)
         } catch {
@@ -1169,7 +822,6 @@ class PluginManager {
             removeFromGroup(item)
             scenery.removeAll { $0.id == item.id }
             saveSceneryOrder()
-            removeAddonFromAllProfiles(folderName: item.folderName, category: .scenery)
             scanScenery()
             ConsoleLogger.shared.log("Deleted scenery '\(item.name)'", category: .scenery)
         } catch {
@@ -1181,44 +833,21 @@ class PluginManager {
     // MARK: - Script Management
 
     func addScript(name: String, path: String) {
-        let newScript = ProfileScript(path: path, isEnabled: true)
-        activeScripts.append(newScript)
-        if let profile = selectedProfile {
-            ConsoleLogger.shared.log("Profile '\(profile.name)': added script '\(name)'", category: .profiles)
-        }
+        launchScripts.append(LaunchScript(path: path, isEnabled: true))
+        ConsoleLogger.shared.log("Added launch script '\(name)'", category: .launch)
     }
 
-    func deleteScript(_ script: ProfileScript) {
+    func deleteScript(_ script: LaunchScript) {
         let name = URL(fileURLWithPath: script.path).lastPathComponent
-        activeScripts.removeAll { $0.id == script.id }
-        if let profile = selectedProfile {
-            ConsoleLogger.shared.log("Profile '\(profile.name)': removed script '\(name)'", category: .profiles)
-        }
+        launchScripts.removeAll { $0.id == script.id }
+        ConsoleLogger.shared.log("Removed launch script '\(name)'", category: .launch)
     }
 
-    func toggleScript(_ script: ProfileScript) {
-        if let index = activeScripts.firstIndex(where: { $0.id == script.id }) {
-            activeScripts[index].isEnabled.toggle()
-            let name = URL(fileURLWithPath: script.path).lastPathComponent
-            if let profile = selectedProfile {
-                ConsoleLogger.shared.log("Profile '\(profile.name)': script '\(name)' is now \(activeScripts[index].isEnabled ? "enabled" : "disabled")", category: .profiles)
-            }
-        }
-    }
-
-    func addProfileEnvVar(key: String = "NEW_VAR", value: String = "VALUE") {
-        activeEnvironmentVariables.append(ScriptEnvVar(key: key, value: value))
-        if let profile = selectedProfile {
-            ConsoleLogger.shared.log("Profile '\(profile.name)': added environment variable '\(key)'", category: .profiles)
-        }
-    }
-
-    func deleteProfileEnvVar(id: UUID) {
-        let key = activeEnvironmentVariables.first(where: { $0.id == id })?.key ?? "var"
-        activeEnvironmentVariables.removeAll { $0.id == id }
-        if let profile = selectedProfile {
-            ConsoleLogger.shared.log("Profile '\(profile.name)': removed environment variable '\(key)'", category: .profiles)
-        }
+    func toggleScript(_ script: LaunchScript) {
+        guard let index = launchScripts.firstIndex(where: { $0.id == script.id }) else { return }
+        launchScripts[index].isEnabled.toggle()
+        let name = URL(fileURLWithPath: script.path).lastPathComponent
+        ConsoleLogger.shared.log("\(launchScripts[index].isEnabled ? "Enabled" : "Disabled") launch script '\(name)'", category: .launch)
     }
 
     // MARK: - Launch & Execution
@@ -1226,21 +855,18 @@ class PluginManager {
     func launchXPlane() {
         guard let xPlanePath = xPlanePath else { return }
 
-        let profileName = profiles.first(where: { $0.id == selectedProfileId })?.name ?? "Default"
-        ConsoleLogger.shared.log("Initiating launch sequence with profile '\(profileName)'", category: .launch)
+        ConsoleLogger.shared.log("Initiating launch sequence", category: .launch)
 
-        for script in activeScripts where script.isEnabled {
+        for script in launchScripts where script.isEnabled {
             do {
                 try launchService.executeShellScript(
                     at: script.path,
-                    profileName: profileName,
-                    globalEnv: scriptEnvironment,
-                    profileEnv: activeEnvironmentVariables
+                    environment: scriptEnvironment
                 )
             } catch {
                 let err = AppError.scriptExecutionFailed(path: script.path, underlyingError: error.localizedDescription).localizedDescription
                 self.lastErrorMessage = err
-                ConsoleLogger.shared.log("Profile script failed: \(err)", category: .launch, level: .error)
+                ConsoleLogger.shared.log("Launch script failed: \(err)", category: .launch, level: .error)
             }
         }
 

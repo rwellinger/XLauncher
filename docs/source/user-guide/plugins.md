@@ -1,6 +1,6 @@
 # Plugins
 
-Plugins add features and third-party tools to X-Plane, but having too many enabled simultaneously can lead to performance drops or plugin conflicts. X-Plane Launcher lets you enable plugins per profile.
+Plugins add features and third-party tools to X-Plane, but having too many enabled simultaneously can lead to performance drops or plugin conflicts. X-Plane Launcher lets you enable only the plugins you need.
 
 ---
 
@@ -31,4 +31,4 @@ Keep default X-Plane plugins (such as `PluginAdmin`) in `<X-Plane 12>/Resources/
 - **Enable a plugin**: Creates a symbolic link in `<X-Plane 12>/Resources/plugins/<PluginName>`.
 - **Disable a plugin**: Removes the symbolic link from `Resources/plugins/`.
 - **Settings & Data**: Because symlinks point directly to the central folder, plugins that write configuration files inside their own directories retain their settings.
-- **Delete a plugin**: Right-click the plugin row and select **Delete Add-on...** to permanently delete the plugin from your Central Data Folder and purge it from all profiles after confirmation.
+- **Delete a plugin**: Right-click the plugin row and select **Delete Add-on...** to permanently delete the plugin from your Central Data Folder after confirmation.

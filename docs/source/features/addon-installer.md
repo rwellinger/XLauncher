@@ -66,6 +66,5 @@ You can delete any managed add-on directly from the user interface:
 Deleting an add-on is permanent and performs the following actions:
 - Removes any active symbolic links inside your X-Plane installation directory.
 - Permanently deletes the add-on folder or file from your Central Data Folder.
-- Purges the add-on from **all** saved profiles in your settings.
 - Removes the item from `scenery_packs.ini` and any scenery groups (if deleting scenery).
 ```

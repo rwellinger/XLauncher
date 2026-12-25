@@ -86,7 +86,7 @@ struct SceneryListView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: { item in
-            Text("Are you sure you want to delete '\(item.name)'?\n\nThis will permanently delete the files from your Central Data Folder ('Scenery/\(item.folderName)'), unlink it from X-Plane, remove it from scenery_packs.ini, and remove it from all profiles.\n\nThis action cannot be undone.")
+            Text("Are you sure you want to delete '\(item.name)'?\n\nThis will permanently delete the files from your Central Data Folder ('Scenery/\(item.folderName)'), unlink it from X-Plane, and remove it from scenery_packs.ini.\n\nThis action cannot be undone.")
         }
     }
 
@@ -191,22 +191,6 @@ struct SceneryGroupSection: View {
                     .foregroundStyle(.blue)
                 Text(group.name)
                     .font(.headline)
-
-                if !group.isExpanded && members.contains(where: { pluginManager.isSceneryModified($0) }) {
-                    HStack(spacing: 3) {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 5, height: 5)
-                        Text("Modified")
-                            .font(.caption2)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.orange)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.12))
-                    .clipShape(Capsule())
-                }
 
                 Spacer()
 
@@ -332,22 +316,6 @@ struct SceneryRow: View {
             }
 
             Spacer()
-
-            if pluginManager.isSceneryModified(item) {
-                HStack(spacing: 3) {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
-                    Text("Modified")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.orange)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color.orange.opacity(0.12))
-                .clipShape(Capsule())
-            }
 
             Text(item.isEnabled ? "Enabled" : "Disabled")
                 .font(.caption2)

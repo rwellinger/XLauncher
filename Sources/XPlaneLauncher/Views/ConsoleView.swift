@@ -250,7 +250,6 @@ struct ConsoleView: View {
 
     private func categoryColor(for category: LogCategory) -> Color {
         switch category {
-        case .profiles: return .blue
         case .plugins: return .green
         case .scenery: return .yellow
         case .aircraft: return .teal

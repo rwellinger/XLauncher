@@ -1,6 +1,6 @@
 # X-Plane Launcher Documentation
 
-**X-Plane Launcher** (XLauncher) is a native macOS manager and profile-based launcher for **X-Plane 12**.
+**X-Plane Launcher** (XLauncher) is a native macOS manager and launcher for **X-Plane 12**.
 
 :::{note}
 This documentation covers an independent **fork** of
@@ -10,7 +10,7 @@ Pro edition. In-app self-updating is disabled — see
 [Installation](getting-started/installation.md).
 :::
 
-It organizes add-ons in a central folder and creates symbolic links into your X-Plane installation based on your selected profile. This allows you to switch between configurations—such as online airliner flying, offline bush trips, or testing—without moving large folders or duplicating files.
+It organizes add-ons in a central folder and creates symbolic links into your X-Plane installation for the ones you enable. This allows you to change what X-Plane loads without moving large folders or duplicating files.
 
 ```{image} https://img.shields.io/badge/platform-macOS%2014.0%2B-blue
 :alt: Platform: macOS 14.0+
@@ -27,10 +27,6 @@ It organizes add-ons in a central folder and creates symbolic links into your X-
 ::::{grid} 1 2 2 2
 :gutter: 3
 
-:::{grid-item-card} Profiles
-Save and switch configurations across aircraft, plugins, scenery packs, and FlyWithLua scripts.
-:::
-
 :::{grid-item-card} Symlink Management
 Keep your X-Plane directory tidy. Add-ons remain in a central directory and are linked into X-Plane on demand.
 :::
@@ -44,7 +40,7 @@ Reorder `scenery_packs.ini` with drag-and-drop, group related scenery entries, a
 :::
 
 :::{grid-item-card} Add-on Installer & Deletion
-Install packages with drag-and-drop, and cleanly delete unwanted add-ons with automated profile and symlink cleanup.
+Install packages with drag-and-drop, and cleanly delete unwanted add-ons with automated symlink cleanup.
 :::
 
 :::{grid-item-card} Add-on Updates
@@ -60,7 +56,7 @@ Install and update IVAO/X-CSL model matching packages, and optionally apply nati
 :::
 
 :::{grid-item-card} Pre-Launch Scripts
-Run shell scripts before X-Plane starts, passing profile-specific and global environment variables (e.g. for Hoppie ACARS).
+Run shell scripts before X-Plane starts, passing your own environment variables (e.g. for Hoppie ACARS).
 :::
 
 ::::
@@ -89,7 +85,7 @@ X-Plane Launcher manages your add-ons by separating your source files from your 
 └─────────────────────────────────────────────────────────────┘
 ```
 
-When you select a profile, X-Plane Launcher creates or removes filesystem symbolic links (`symlinks`) inside your X-Plane 12 directory pointing back to your central storage folder. Your original add-on files remain untouched in the central location.
+When you enable or disable an add-on, X-Plane Launcher creates or removes filesystem symbolic links (`symlinks`) inside your X-Plane 12 directory pointing back to your central storage folder. Your original add-on files remain untouched in the central location.
 
 ## Contents
 
@@ -105,7 +101,6 @@ getting-started/quickstart
 :maxdepth: 2
 :caption: User Guide
 
-user-guide/profiles
 user-guide/aircraft
 user-guide/plugins
 user-guide/scenery

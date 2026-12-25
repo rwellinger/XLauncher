@@ -69,7 +69,7 @@ final class SceneryOrderTests: XCTestCase {
     }
 
     private func clearDefaults() {
-        for key in [UserDefaultsKey.pluginProfiles, .sceneryGroups, .selectedProfileId, .xPlanePath, .launcherDataFolder] {
+        for key in [UserDefaultsKey.sceneryGroups, .xPlanePath, .launcherDataFolder] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -148,13 +148,8 @@ final class SceneryOrderTests: XCTestCase {
         manager.saveSceneryOrder()
         XCTAssertEqual(try orderOnDisk(), external)
 
-        manager.saveProfile(name: "Blocked")
-        XCTAssertTrue(manager.profiles.isEmpty)
-
         manager.scanScenery()
         manager.saveSceneryOrder()
         XCTAssertEqual(try orderOnDisk(), external)
-        manager.saveProfile(name: "Allowed")
-        XCTAssertEqual(manager.profiles.count, 1)
     }
 }

@@ -42,7 +42,7 @@ struct Aircraft: Identifiable, Equatable, Hashable, Sendable {
     var isEnabled: Bool
     /// Path relative to the central `Aircraft` folder — "B737-800X" when stored
     /// flat, "Heli/AW109SP" when the user groups aircraft in subfolders. This is
-    /// the identity used for both symlinks and profile entries.
+    /// the identity used for both symlinks and settings.
     let folderName: String
     /// Name of the grouping folder this aircraft sits in, or nil when it lives
     /// directly under `Aircraft`. Presentation only.
@@ -121,7 +121,8 @@ struct ScriptEnvVar: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-struct ProfileScript: Identifiable, Codable, Hashable, Sendable {
+/// A shell script run before X-Plane starts.
+struct LaunchScript: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var path: String
     var isEnabled: Bool
@@ -130,57 +131,6 @@ struct ProfileScript: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.path = path
         self.isEnabled = isEnabled
-    }
-}
-
-struct PluginProfile: Identifiable, Codable, Hashable, Sendable {
-    var id: UUID
-    var name: String
-    var pluginFolderNames: [String]
-    var sceneryFolderNames: [String]
-    var aircraftFolderNames: [String]
-    var luaScriptFolderNames: [String]
-    var shellScriptPath: String?
-    var scripts: [ProfileScript]
-    var environmentVariables: [ScriptEnvVar]
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, pluginFolderNames, sceneryFolderNames, aircraftFolderNames, luaScriptFolderNames, shellScriptPath, scripts, environmentVariables
-    }
-
-    init(
-        id: UUID = UUID(),
-        name: String,
-        pluginFolderNames: [String],
-        sceneryFolderNames: [String] = [],
-        aircraftFolderNames: [String] = [],
-        luaScriptFolderNames: [String] = [],
-        shellScriptPath: String? = nil,
-        scripts: [ProfileScript] = [],
-        environmentVariables: [ScriptEnvVar] = []
-    ) {
-        self.id = id
-        self.name = name
-        self.pluginFolderNames = pluginFolderNames
-        self.sceneryFolderNames = sceneryFolderNames
-        self.aircraftFolderNames = aircraftFolderNames
-        self.luaScriptFolderNames = luaScriptFolderNames
-        self.shellScriptPath = shellScriptPath
-        self.scripts = scripts
-        self.environmentVariables = environmentVariables
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        self.name = try container.decode(String.self, forKey: .name)
-        self.pluginFolderNames = try container.decode([String].self, forKey: .pluginFolderNames)
-        self.sceneryFolderNames = try container.decodeIfPresent([String].self, forKey: .sceneryFolderNames) ?? []
-        self.aircraftFolderNames = try container.decodeIfPresent([String].self, forKey: .aircraftFolderNames) ?? []
-        self.luaScriptFolderNames = try container.decodeIfPresent([String].self, forKey: .luaScriptFolderNames) ?? []
-        self.shellScriptPath = try container.decodeIfPresent(String.self, forKey: .shellScriptPath)
-        self.scripts = try container.decodeIfPresent([ProfileScript].self, forKey: .scripts) ?? []
-        self.environmentVariables = try container.decodeIfPresent([ScriptEnvVar].self, forKey: .environmentVariables) ?? []
     }
 }
 

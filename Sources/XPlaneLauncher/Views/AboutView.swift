@@ -99,7 +99,7 @@ struct AboutView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.secondary)
 
-                            Text("A native macOS add-on manager and profile launcher for X-Plane 12.")
+                            Text("A native macOS add-on manager and launcher for X-Plane 12.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)

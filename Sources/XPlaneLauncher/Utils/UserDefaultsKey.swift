@@ -28,9 +28,12 @@ enum UserDefaultsKey: String, CaseIterable, Sendable {
     case launcherDataFolder = "LauncherDataFolder"
     case hasCompletedWelcome = "HasCompletedWelcome"
 
-    // Profiles & Environment
+    // Written by versions that had profiles; only read to migrate launch scripts
     case pluginProfiles = "PluginProfiles"
     case selectedProfileId = "SelectedProfileId"
+
+    // Launch Scripts & Groups
+    case launchScripts = "LaunchScripts"
     case scriptEnvVars = "ScriptEnvVars"
     case sceneryGroups = "SceneryGroups"
     case expandedAircraftGroups = "ExpandedAircraftGroups"

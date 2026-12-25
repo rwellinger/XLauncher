@@ -31,9 +31,7 @@ final class LaunchService {
 
     func executeShellScript(
         at path: String,
-        profileName: String,
-        globalEnv: [ScriptEnvVar],
-        profileEnv: [ScriptEnvVar]
+        environment: [ScriptEnvVar]
     ) throws {
         guard fileManager.fileExists(atPath: path) else {
             throw AppError.scriptNotFound(path)
@@ -54,21 +52,12 @@ final class LaunchService {
 
         var env = ProcessInfo.processInfo.environment
 
-        // 1. Global environment variables
-        for envVar in globalEnv where !envVar.key.isEmpty {
+        for envVar in environment where !envVar.key.isEmpty {
             env[envVar.key] = envVar.value
         }
-
-        // 2. Per-profile environment variables
-        for envVar in profileEnv where !envVar.key.isEmpty {
-            env[envVar.key] = envVar.value
-        }
-
-        // 3. System profile name variable
-        env["XLAUNCHER_PROFILE"] = profileName
 
         process.environment = env
-        ConsoleLogger.shared.log("Executing shell script at '\(path)' (profile: \(profileName))", category: .launch)
+        ConsoleLogger.shared.log("Executing shell script at '\(path)'", category: .launch)
         try process.run()
     }
 

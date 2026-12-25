@@ -1,31 +1,28 @@
 # Pre-Launch Scripts
 
-You can attach shell scripts to profiles to run before X-Plane launches. This is useful for pre-flight tasks like authenticating on ACARS networks, starting helper utilities, or mounting network drives.
+You can run shell scripts before X-Plane launches. This is useful for pre-flight tasks like authenticating on ACARS networks, starting helper utilities, or mounting network drives.
 
 ---
 
-## Attaching Scripts to a Profile
+## Adding Scripts
 
-Navigate to the **Profile Scripts** tab:
+Navigate to the **Launch Scripts** tab:
 
-```{image} /_static/images/scripts-view.png
-:alt: Screenshot of the Profile Scripts tab with attached scripts list and the Profile Environment Variables table
-:align: center
-```
-
-1. Click **+** in the scripts list and select a script file on your disk.
+1. Click **Add Script** and select a script file on your disk.
 2. Make sure the script has executable permissions (`chmod +x script.sh`).
-3. Toggle the script on or off for the active profile.
+3. Toggle the script on or off.
 
 ---
 
 ## Environment Variables
 
-When executing scripts before launch, X-Plane Launcher passes environment variables from three sources:
+Variables configured in **Settings > Script Environment** are passed to every script.
 
-1. **Global Variables**: Configured in **Settings > Script Environment**. Shared across all profiles.
-2. **Profile Variables**: Configured in the **Profile Scripts** tab. Specific to the active profile, overriding any matching global variable keys.
-3. **`XLAUNCHER_PROFILE`**: Automatically set to the name of the active profile.
+---
+
+## Updating from a Version with Profiles
+
+Scripts and variables of the profile that was selected are carried over unchanged. Scripts that only belonged to other profiles are added to the list disabled; their variables are not carried over. `XLAUNCHER_PROFILE` is no longer set, so scripts relying on it need to be adapted.
 
 ---
 
@@ -46,9 +43,5 @@ curl -s -d "email=${EMAIL}&logon=${HOPPIE_LOGON}&network=${NETWORK}" \
 - In **Settings > Script Environment**:
   - `EMAIL` = `pilot@example.com`
   - `HOPPIE_LOGON` = `YOUR_HOPPIE_CODE`
-- In **Profile Scripts (VATSIM profile)**:
-  - Add `/path/to/hoppie.sh`
-  - `NETWORK` = `VATSIM`
-- In **Profile Scripts (IVAO profile)**:
-  - Add `/path/to/hoppie.sh`
-  - `NETWORK` = `IVAO`
+  - `NETWORK` = `VATSIM` (or `IVAO`)
+- In **Launch Scripts**, add `/path/to/hoppie.sh`

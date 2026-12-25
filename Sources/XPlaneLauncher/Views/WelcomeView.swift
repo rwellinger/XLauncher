@@ -109,7 +109,7 @@ struct WelcomeView: View {
                         Text("Welcome to X-Plane Launcher")
                             .font(.system(size: 22, weight: .bold))
 
-                        Text("Organize add-ons with symlinks, switch flight profiles seamlessly, and launch X-Plane 12 with a clean setup.")
+                        Text("Organize add-ons with symlinks, enable only what you need, and launch X-Plane 12 with a clean setup.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -130,8 +130,8 @@ struct WelcomeView: View {
                     FeatureRow(
                         icon: "arrow.triangle.swap",
                         color: .green,
-                        title: "Profiles & Symlinks",
-                        description: "Create profiles for different flying scenarios (e.g. VATSIM, Offline). The launcher dynamically links only active items into your simulator."
+                        title: "Symlinks on Demand",
+                        description: "Enable the add-ons you want to fly with. The launcher links only active items into your simulator."
                     )
 
                     FeatureRow(

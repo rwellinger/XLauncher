@@ -197,8 +197,8 @@ final class SceneryService: Sendable {
         let current = parseEntries(content).map(\.folderName)
         let orderChanged = previousContent != nil && previous != current
 
-        // Only changes of the sequence are backed up. Applying a profile saves once
-        // per toggled pack and would otherwise push every useful backup out.
+        // Only changes of the sequence are backed up. Toggling a group saves once
+        // per pack and would otherwise push every useful backup out.
         var backupURL: URL?
         var backupError: String?
         if orderChanged, let backupFolder {
