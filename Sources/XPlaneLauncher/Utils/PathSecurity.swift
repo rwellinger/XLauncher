@@ -126,8 +126,10 @@ public enum PathSecurity {
         // 2. Canonical parent directory check
         // Resolves parent directories so root symlinks (like /var -> /private/var) match,
         // without following leaf symlinks if the target item itself is a managed symlink.
-        let childParentCanonical = url.deletingLastPathComponent().standardized.resolvingSymlinksInPath().path
-        let parentCanonical = parentURL.standardized.resolvingSymlinksInPath().path
+        guard let childParentCanonical = canonicalPath(of: url.deletingLastPathComponent()),
+              let parentCanonical = canonicalPath(of: parentURL) else {
+            return false
+        }
 
         if childParentCanonical == parentCanonical {
             return true
@@ -135,6 +137,24 @@ public enum PathSecurity {
 
         let canonicalParentPrefix = parentCanonical.hasSuffix("/") ? parentCanonical : parentCanonical + "/"
         return childParentCanonical.hasPrefix(canonicalParentPrefix)
+    }
+
+    /// Resolves the part of the path that exists and appends the rest unchanged.
+    /// Foundation shortens `/private/tmp` to `/tmp` for existing paths only, so
+    /// resolving a folder that is yet to be created would not match its parent.
+    /// Returns `nil` if the path runs through a dangling symlink.
+    private static func canonicalPath(of url: URL) -> String? {
+        var existing = url.standardized
+        var missing: [String] = []
+        // attributesOfItem does not follow links, so a dangling one is found here.
+        while existing.path != "/", (try? FileManager.default.attributesOfItem(atPath: existing.path)) == nil {
+            missing.append(existing.lastPathComponent)
+            existing.deleteLastPathComponent()
+        }
+        guard FileManager.default.fileExists(atPath: existing.path) else { return nil }
+        var resolved = existing.resolvingSymlinksInPath()
+        for component in missing.reversed() { resolved.appendPathComponent(component) }
+        return resolved.path
     }
 
     /// Validates that a symlink being created or removed resides strictly within the given `parentFolder`.

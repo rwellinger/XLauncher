@@ -145,4 +145,24 @@ final class PathSecurityTests: XCTestCase {
         // Validating the subpath of this existing symlink within tempSandboxDir must succeed
         XCTAssertNoThrow(try PathSecurity.validateSubpath(relativePath: "C172 NG DIGITAL", within: tempSandboxDir))
     }
+
+    func testFoldersYetToBeCreatedAreResolvedLikeExistingOnes() throws {
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: "/private/tmp/PathSecurityTests-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let root = base.appendingPathComponent("data")
+        let outside = base.appendingPathComponent("outside")
+        for folder in [root, outside] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let alias = base.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: root)
+        try fm.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: outside)
+        try fm.createSymbolicLink(at: root.appendingPathComponent("dangling"), withDestinationURL: base.appendingPathComponent("nowhere"))
+
+        for folder in [root, alias] {
+            XCTAssertNoThrow(try PathSecurity.validateSubpath(relativePath: "new/deep/file.txt", within: folder))
+            for path in ["escape/file.txt", "escape/new/file.txt", "dangling/file.txt", "dangling/new/file.txt"] {
+                XCTAssertThrowsError(try PathSecurity.validateSubpath(relativePath: path, within: folder), path)
+            }
+        }
+    }
 }
